@@ -1,35 +1,130 @@
 # Plan
 
-The following is a basic plan to get a tech demo up. The technical demo will be a single pitched battle between your warband (shield wall + small archer group) and enemies. 
+This is a throwaway tech demo. It answers one question: is it fun to hold a shield wall against giants?
 
-The game will be built using the Bevy engine and Blender for 3D models. At this stage all 3d models can be basic rectangles.
+The demo works if:
 
-## Stage 1
+- A well-placed wall at the river crossing wins.
+- A loose group that charges straight in loses.
+- A player can also win with a different approach: bait a giant into the bog and hit it from behind.
 
-Outcome: A gameplay loop which opens a window and spawns a map. The map is not procedurally generated right now but should include
-Details: Each map is a tiled grid, each tile has a type (water, grassland, overgrown, forest, mountain, etc.).
+## The battle
 
-## Stage 2
+- One battle on one hand-made tiled map.
+- About 30 soldiers against 3 giants.
+- Real time. The player cannot pause to plan. Control is close and direct, like Commandos 3.
+- All models are boxes in 3D, made with Bevy shapes. The camera looks down at an angle.
+- Units move freely. The tiles set the terrain and the routes.
+- Units are solid. They cannot walk through each other.
+- Units find a path around the river through the crossing.
+- The battle ends when one side is dead.
 
-Outcome: Spawn players warband.
-Details: Each unit has its own stats. Start with Health, Stamina and Morale. 
+## Terrain
 
-## Stage 3: 
+| Tile       | Effect                                      |
+| ---------- | ------------------------------------------- |
+| Grass      | None.                                       |
+| Bog        | Slows units and drains stamina.             |
+| Crossing   | Shallow ford. Slows units and drains stamina. |
+| Deep water | Units cannot walk in. A soldier knocked in dies. |
 
-Outcome: Player controlled units - units.
-Details: The units can be grouped together via click and drag then click to move. Or individually by clicking and then clicking to move.
+## Soldiers
 
-## Stage 4: 
+- All soldiers start with the same health and stamina. Each soldier tracks their own values.
+- The player orders one soldier or a group.
+- A soldier hits any enemy in reach. A soldier does not chase without an order.
 
-Outcome: Enemy warband (small group of giants) spawned.
-Details: Giants added as unit type. Extra health and strength. Less well organised (this will come into play when it comes to tactics)
+## Shield wall
 
-## Stage 5
+- Select soldiers and right-drag a line. An arrow shows which way the wall faces.
+- The number of soldiers and the length of the line set the depth.
+- If the line is too long for the soldiers, the wall stops where the soldiers run out.
+- From the front, a wall takes less damage and is harder to push back. Rows behind add to this.
+- A wall is weak from the sides and the rear.
+- A wall moves slowly. To move it, draw a new line.
+- A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
+- A move order takes a soldier out of the wall until the player draws a new wall.
 
-Outcome: Simple battle
-Details: Units can be moved and can have a basic attack back and forth. Just despawn or make a different colour if health <= 0.
+## Giants
 
+- Giants wait across the river until a soldier comes close. Then all of them attack.
+- A giant walks to the nearest soldier. Giants use no formation.
+- A giant shows a wind-up, then swings. The swing hurts and knocks back every soldier in front.
+- A giant has much more health and strength than a soldier.
+- A hit from behind does extra damage to a giant.
 
-## Review.
+## Stamina and rotation
 
-Pause and review. Before moving on.
+- Fighting, bog and the crossing drain stamina.
+- Rest restores stamina. A soldier rests in a rear row, or out of the fight.
+- In a wall, a tired soldier swaps places with a rested soldier from behind. This is automatic.
+- If no rested soldier is available, the tired soldier is exhausted and defends much worse.
+- A tired soldier outside a wall is also exhausted until they rest.
+- Exhaustion does not change move speed or attack speed.
+- Giants use the same rules with very high stamina, so they do not tire in practice.
+
+## Controls
+
+| Input                 | Action              |
+| --------------------- | ------------------- |
+| Left-click or drag    | Select              |
+| Right-click           | Move or attack      |
+| Right-drag            | Draw a wall         |
+| W, A, S, D            | Move the camera     |
+| Q, E                  | Turn the camera     |
+| Mouse wheel           | Zoom                |
+| R                     | Restart             |
+
+## Settings
+
+One settings file holds all the numbers, such as unit counts, health, damage and stamina. R restarts the battle and reads the file again. A larger battle is possible by changing the counts, but speed at that size is not a goal.
+
+## Not in this demo
+
+- Blender models and animation
+- A physics engine
+- Procedural maps and weather
+- Archers
+- Heroes, stealth missions and the campaign
+- A brace order and morale
+- Other formation moves, such as a gap to let an enemy through, or a split wall
+- Different soldier types
+- Large battles as a goal
+
+## Stages
+
+Each stage is one pull request. Review and play-test a stage before the next one starts. Game rules have tests. Drawing code does not.
+
+### Stage 1
+
+Outcome: a window opens and shows the map.
+Details: tiled map, camera controls and the settings file.
+
+### Stage 2
+
+Outcome: the player controls the warband.
+Details: spawn soldiers, select, move, and find a path through the crossing. Units are solid. Bog and the crossing slow units.
+
+### Stage 3
+
+Outcome: the player forms a shield wall.
+Details: draw a wall, hold it, and fill places.
+
+### Stage 4
+
+Outcome: a simple battle.
+Details: giants wake, chase and swing. Health, death, the end of the battle and restart.
+
+### Stage 5
+
+Outcome: position and formation matter.
+Details: wall protection, knockback, hits from behind and deaths in the river.
+
+### Stage 6
+
+Outcome: the player manages tired soldiers.
+Details: stamina, rotation in the wall and exhaustion.
+
+## Review
+
+Pause and review before doing more.
