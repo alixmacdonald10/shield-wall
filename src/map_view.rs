@@ -8,6 +8,17 @@ const TILE_DEPTH: f32 = 0.5;
 #[derive(Component)]
 pub struct TileView;
 
+/// The height of the ground on a tile. Water and bog sit lower than grass.
+#[must_use]
+pub fn tile_top(tile: Tile) -> f32 {
+    match tile {
+        Tile::Grass => 0.0,
+        Tile::Bog => -0.08,
+        Tile::DeepWater => -0.3,
+        Tile::Ford => -0.15,
+    }
+}
+
 pub fn spawn_light(mut commands: Commands, mut ambient: ResMut<GlobalAmbientLight>) {
     ambient.brightness = 250.0;
     commands.spawn((
@@ -45,13 +56,13 @@ pub fn spawn_map(
     let ford = material(0.42, 0.66, 0.74);
 
     for (centre, tile) in settings.map.tiles() {
-        // The top of the tile is the ground level. Water and bog sit lower.
-        let (material, top) = match tile {
-            Tile::Grass => (&grass, 0.0),
-            Tile::Bog => (&bog, -0.08),
-            Tile::DeepWater => (&deep_water, -0.3),
-            Tile::Ford => (&ford, -0.15),
+        let material = match tile {
+            Tile::Grass => &grass,
+            Tile::Bog => &bog,
+            Tile::DeepWater => &deep_water,
+            Tile::Ford => &ford,
         };
+        let top = tile_top(tile);
         commands.spawn((
             TileView,
             Mesh3d(mesh.clone()),
