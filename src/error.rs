@@ -53,3 +53,23 @@ impl SettingsError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case(ErrorCode::Unreadable, 1001)]
+    #[case(ErrorCode::TooLarge, 1002)]
+    #[case(ErrorCode::Syntax, 1003)]
+    #[case(ErrorCode::BadValue, 1004)]
+    #[case(ErrorCode::MapEmpty, 1101)]
+    #[case(ErrorCode::MapRowWidth, 1102)]
+    #[case(ErrorCode::MapUnknownTile, 1103)]
+    #[case(ErrorCode::MapTooLarge, 1104)]
+    fn error_codes_never_change(#[case] code: ErrorCode, #[case] number: u32) {
+        assert_eq!(code as u32, number);
+    }
+}

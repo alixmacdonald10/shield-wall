@@ -94,12 +94,17 @@ pub fn control_camera(
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
+    use std::{
+        f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2},
+        time::Duration,
+    };
 
+    use bevy::input::mouse::MouseScrollUnit;
     use proptest::prelude::*;
     use rstest::rstest;
 
     use super::*;
+    use crate::map::TileMap;
 
     const SETTINGS: CameraSettings = CameraSettings {
         pan_speed: 20.0,
@@ -172,6 +177,83 @@ mod tests {
                 .forward()
                 .abs_diff_eq((focus - transform.translation).normalize(), 1e-4)
         );
+    }
+
+    fn app_with_camera(keys: &[KeyCode], scroll: AccumulatedMouseScroll) -> (App, Entity) {
+        let mut input = ButtonInput::<KeyCode>::default();
+        for key in keys {
+            input.press(*key);
+        }
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_millis(500));
+        let rows = format!("{}\n", ".".repeat(50)).repeat(50);
+        let mut app = App::new();
+        app.insert_resource(input)
+            .insert_resource(time)
+            .insert_resource(scroll)
+            .init_resource::<MouseScrollPixelsPerLine>()
+            .insert_resource(Settings {
+                camera: SETTINGS,
+                map: TileMap::parse(&rows).unwrap(),
+            })
+            .add_systems(Startup, spawn_camera)
+            .add_systems(Update, control_camera);
+        app.update();
+        let camera = app
+            .world_mut()
+            .query_filtered::<Entity, With<CameraRig>>()
+            .single(app.world())
+            .unwrap();
+        (app, camera)
+    }
+
+    #[rstest]
+    #[case::nothing(&[], Vec2::ZERO, 0.0)]
+    #[case::w_is_forward(&[KeyCode::KeyW], Vec2::new(0.0, -10.0), 0.0)]
+    #[case::s_is_back(&[KeyCode::KeyS], Vec2::new(0.0, 10.0), 0.0)]
+    #[case::a_is_left(&[KeyCode::KeyA], Vec2::new(-10.0, 0.0), 0.0)]
+    #[case::d_is_right(&[KeyCode::KeyD], Vec2::new(10.0, 0.0), 0.0)]
+    #[case::q_turns_left(&[KeyCode::KeyQ], Vec2::ZERO, FRAC_PI_4)]
+    #[case::e_turns_right(&[KeyCode::KeyE], Vec2::ZERO, -FRAC_PI_4)]
+    #[case::opposite_keys_cancel(&[KeyCode::KeyW, KeyCode::KeyS], Vec2::ZERO, 0.0)]
+    fn keys_move_the_camera(#[case] keys: &[KeyCode], #[case] focus: Vec2, #[case] yaw: f32) {
+        let (app, camera) = app_with_camera(keys, AccumulatedMouseScroll::default());
+
+        let rig = app.world().get::<CameraRig>(camera).unwrap();
+
+        assert_near(rig.focus, focus);
+        assert!((rig.yaw - yaw).abs() < 1e-4, "{}", rig.yaw);
+    }
+
+    #[rstest]
+    #[case::no_scroll(MouseScrollUnit::Line, 0.0, 60.0)]
+    #[case::one_wheel_notch(MouseScrollUnit::Line, 1.0, 57.0)]
+    #[case::trackpad_pixels(MouseScrollUnit::Pixel, 100.0, 57.0)]
+    fn scroll_zooms_from_the_furthest_start(
+        #[case] unit: MouseScrollUnit,
+        #[case] amount: f32,
+        #[case] distance: f32,
+    ) {
+        let scroll = AccumulatedMouseScroll {
+            unit,
+            delta: Vec2::new(0.0, amount),
+        };
+        let (app, camera) = app_with_camera(&[], scroll);
+
+        let rig = app.world().get::<CameraRig>(camera).unwrap();
+
+        assert!((rig.distance - distance).abs() < 1e-4, "{}", rig.distance);
+    }
+
+    #[test]
+    fn places_the_camera_with_the_set_pitch() {
+        let (app, camera) = app_with_camera(&[], AccumulatedMouseScroll::default());
+
+        let transform = app.world().get::<Transform>(camera).unwrap();
+
+        let (sin, cos) = SETTINGS.pitch_degrees.to_radians().sin_cos();
+        let expected = Vec3::new(0.0, sin, cos) * SETTINGS.max_distance;
+        assert!(transform.translation.abs_diff_eq(expected, 1e-4));
     }
 
     proptest! {

@@ -6,7 +6,7 @@ turn_speed_degrees = 90.0   # Q and E
 zoom_step = 3.0             # tiles for each notch of the mouse wheel
 min_distance = 8.0
 max_distance = 50.0         # the start distance
-pitch_degrees = 50.0        # 0 is level, 90 is straight down
+pitch_degrees = 50.0        # more than 0 (level) and less than 90 (straight down)
 
 [map]
 # One character for each tile: . grass, b bog, ~ deep water, = crossing.

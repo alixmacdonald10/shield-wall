@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
@@ -87,15 +87,18 @@ impl Settings {
             path: path.to_path_buf(),
             source,
         };
-        let mut text = String::new();
+        // Bytes first: the size cap can cut a character in half.
+        let mut bytes = Vec::new();
         File::open(path)
             .map_err(unreadable)?
             .take(MAX_FILE_BYTES + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .map_err(unreadable)?;
-        if text.len() as u64 > MAX_FILE_BYTES {
+        if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(SettingsError::TooLarge);
         }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| unreadable(std::io::Error::new(ErrorKind::InvalidData, error)))?;
         Self::parse(&text)
     }
 }
@@ -220,15 +223,37 @@ rows = """
         assert_eq!(error.code(), ErrorCode::Unreadable);
     }
 
+    /// The valid file, then a comment that brings it to `length` bytes.
+    fn padded_to(length: u64) -> String {
+        let padding = usize::try_from(length).unwrap() - VALID.len();
+        format!("{VALID}{}", "#".repeat(padding))
+    }
+
+    #[rstest]
+    #[case::at_the_limit(padded_to(MAX_FILE_BYTES), None)]
+    #[case::one_byte_over(padded_to(MAX_FILE_BYTES + 1), Some(ErrorCode::TooLarge))]
+    #[case::cut_inside_a_character(
+        format!("{}é", padded_to(MAX_FILE_BYTES)),
+        Some(ErrorCode::TooLarge)
+    )]
+    fn limits_the_file_size(#[case] contents: String, #[case] code: Option<ErrorCode>) {
+        let path = temporary_file(&contents);
+
+        let result = Settings::load(&path);
+        fs::remove_file(path).unwrap();
+
+        assert_eq!(result.err().map(|error| error.code()), code);
+    }
+
     #[test]
-    fn rejects_a_file_over_the_size_limit() {
-        let padding = "#".repeat(usize::try_from(MAX_FILE_BYTES).unwrap());
-        let path = temporary_file(&format!("{VALID}{padding}"));
+    fn reports_a_file_that_is_not_text_as_unreadable() {
+        let path = temporary_file(VALID);
+        fs::write(&path, [b'#', 0xff]).unwrap();
 
         let error = Settings::load(&path).unwrap_err();
         fs::remove_file(path).unwrap();
 
-        assert_eq!(error.code(), ErrorCode::TooLarge);
+        assert_eq!(error.code(), ErrorCode::Unreadable);
     }
 
     fn app_after_pressing(key: KeyCode, file: &str) -> (App, PathBuf) {
