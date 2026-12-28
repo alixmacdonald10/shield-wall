@@ -1,0 +1,193 @@
+use bevy::{
+    input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
+    prelude::*,
+};
+
+use crate::settings::{CameraSettings, Settings};
+
+/// Where the camera looks on the ground, from which side and from how far.
+#[derive(Component, Debug)]
+pub struct CameraRig {
+    focus: Vec2,
+    yaw: f32,
+    distance: f32,
+}
+
+impl CameraRig {
+    #[must_use]
+    pub fn new(distance: f32) -> Self {
+        Self {
+            focus: Vec2::ZERO,
+            yaw: 0.0,
+            distance,
+        }
+    }
+
+    /// Moves the focus. `input.x` is right and `input.y` is forward, as the player sees it.
+    pub fn pan(&mut self, input: Vec2, amount: f32, half_extent: Vec2) {
+        // Ground directions as (world X, world Z). At zero yaw the camera looks to -Z.
+        let (sin, cos) = self.yaw.sin_cos();
+        let right = Vec2::new(cos, -sin);
+        let forward = Vec2::new(-sin, -cos);
+        let step = (right * input.x + forward * input.y).normalize_or_zero() * amount;
+        self.focus = (self.focus + step).clamp(-half_extent, half_extent);
+    }
+
+    /// Turns the view. A positive angle turns it to the left.
+    pub fn turn(&mut self, radians: f32) {
+        self.yaw += radians;
+    }
+
+    /// Positive steps move the camera closer. The distance stays in the set range.
+    pub fn zoom(&mut self, steps: f32, settings: &CameraSettings) {
+        self.distance = (self.distance - steps * settings.zoom_step)
+            .clamp(settings.min_distance, settings.max_distance);
+    }
+
+    #[must_use]
+    pub fn transform(&self, pitch_radians: f32) -> Transform {
+        let focus = Vec3::new(self.focus.x, 0.0, self.focus.y);
+        let (sin, cos) = pitch_radians.sin_cos();
+        let offset = Quat::from_rotation_y(self.yaw) * Vec3::new(0.0, sin, cos) * self.distance;
+        Transform::from_translation(focus + offset).looking_at(focus, Vec3::Y)
+    }
+}
+
+pub fn spawn_camera(mut commands: Commands, settings: Res<Settings>) {
+    commands.spawn((
+        Camera3d::default(),
+        CameraRig::new(settings.camera.max_distance),
+    ));
+}
+
+pub fn control_camera(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    scroll: Res<AccumulatedMouseScroll>,
+    pixels_per_line: Res<MouseScrollPixelsPerLine>,
+    settings: Res<Settings>,
+    camera: Single<(&mut CameraRig, &mut Transform)>,
+) {
+    let (mut rig, mut transform) = camera.into_inner();
+    let axis = |positive, negative| {
+        f32::from(i8::from(keys.pressed(positive)) - i8::from(keys.pressed(negative)))
+    };
+    let seconds = time.delta_secs();
+    let camera_settings = &settings.camera;
+
+    rig.turn(
+        axis(KeyCode::KeyQ, KeyCode::KeyE)
+            * camera_settings.turn_speed_degrees.to_radians()
+            * seconds,
+    );
+    rig.pan(
+        Vec2::new(
+            axis(KeyCode::KeyD, KeyCode::KeyA),
+            axis(KeyCode::KeyW, KeyCode::KeyS),
+        ),
+        camera_settings.pan_speed * seconds,
+        settings.map.half_extent(),
+    );
+    rig.zoom(scroll.to_lines(&pixels_per_line).delta.y, camera_settings);
+    *transform = rig.transform(camera_settings.pitch_degrees.to_radians());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
+
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    use super::*;
+
+    const SETTINGS: CameraSettings = CameraSettings {
+        pan_speed: 20.0,
+        turn_speed_degrees: 90.0,
+        zoom_step: 3.0,
+        min_distance: 10.0,
+        max_distance: 60.0,
+        pitch_degrees: 50.0,
+    };
+    const WIDE: Vec2 = Vec2::new(100.0, 100.0);
+
+    fn assert_near(actual: Vec2, expected: Vec2) {
+        assert!(actual.abs_diff_eq(expected, 1e-4), "{actual} != {expected}");
+    }
+
+    #[rstest]
+    #[case::forward_is_away(0.0, Vec2::Y, Vec2::new(0.0, -2.0))]
+    #[case::right(0.0, Vec2::X, Vec2::new(2.0, 0.0))]
+    #[case::forward_after_a_left_turn(FRAC_PI_2, Vec2::Y, Vec2::new(-2.0, 0.0))]
+    #[case::right_after_a_left_turn(FRAC_PI_2, Vec2::X, Vec2::new(0.0, -2.0))]
+    #[case::diagonal_is_not_faster(0.0, Vec2::ONE, Vec2::new(SQRT_2, -SQRT_2))]
+    #[case::no_input(0.0, Vec2::ZERO, Vec2::ZERO)]
+    fn pans_relative_to_the_view(#[case] yaw: f32, #[case] input: Vec2, #[case] focus: Vec2) {
+        let mut rig = CameraRig::new(20.0);
+        rig.turn(yaw);
+
+        rig.pan(input, 2.0, WIDE);
+
+        assert_near(rig.focus, focus);
+    }
+
+    #[test]
+    fn stops_at_the_map_edge() {
+        let mut rig = CameraRig::new(20.0);
+
+        rig.pan(Vec2::X, 50.0, Vec2::new(4.0, 3.0));
+        rig.pan(Vec2::Y, 50.0, Vec2::new(4.0, 3.0));
+
+        assert_near(rig.focus, Vec2::new(4.0, -3.0));
+    }
+
+    #[rstest]
+    #[case::closer(1.0, 27.0)]
+    #[case::further(-1.0, 33.0)]
+    #[case::closest(100.0, 10.0)]
+    #[case::furthest(-100.0, 60.0)]
+    fn zooms_within_the_range(#[case] steps: f32, #[case] distance: f32) {
+        let mut rig = CameraRig::new(30.0);
+
+        rig.zoom(steps, &SETTINGS);
+
+        assert!((rig.distance - distance).abs() < 1e-4, "{}", rig.distance);
+    }
+
+    #[test]
+    fn looks_down_at_the_focus_from_the_set_distance() {
+        let mut rig = CameraRig::new(20.0);
+        rig.pan(Vec2::X, 5.0, WIDE);
+        let focus = Vec3::new(5.0, 0.0, 0.0);
+
+        let transform = rig.transform(FRAC_PI_4);
+
+        assert!(
+            transform
+                .translation
+                .abs_diff_eq(focus + Vec3::new(0.0, 14.142_136, 14.142_136), 1e-4)
+        );
+        assert!(
+            transform
+                .forward()
+                .abs_diff_eq((focus - transform.translation).normalize(), 1e-4)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn the_focus_never_leaves_the_map(
+            moves in prop::collection::vec((-1.0..1.0_f32, -1.0..1.0_f32, -7.0..7.0_f32), 0..20)
+        ) {
+            let half = Vec2::new(4.0, 3.0);
+            let mut rig = CameraRig::new(20.0);
+
+            for (x, y, yaw) in moves {
+                rig.turn(yaw);
+                rig.pan(Vec2::new(x, y), 5.0, half);
+
+                prop_assert!(rig.focus.abs().cmple(half).all());
+            }
+        }
+    }
+}
