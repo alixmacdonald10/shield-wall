@@ -207,9 +207,13 @@ rows = """
         assert_eq!(Settings::parse(&text).unwrap_err().code(), code);
     }
 
-    #[test]
-    fn accepts_equal_min_and_max_distance() {
-        let text = VALID.replacen("min_distance = 10.0", "min_distance = 60.0", 1);
+    #[rstest]
+    #[case::equal_min_and_max_distance("min_distance = 10.0", "min_distance = 60.0")]
+    #[case::steep_pitch("pitch_degrees = 50.0", "pitch_degrees = 89.9")]
+    #[case::small_step("zoom_step = 3.0", "zoom_step = 0.1")]
+    fn accepts_values_inside_the_limits(#[case] old: &str, #[case] new: &str) {
+        let text = VALID.replacen(old, new, 1);
+        assert_ne!(text, VALID, "the case must change the file");
 
         let result = Settings::parse(&text);
 
@@ -267,6 +271,17 @@ rows = """
             .add_systems(Update, reload_settings);
         app.update();
         (app, path)
+    }
+
+    #[test]
+    fn reload_takes_the_new_map() {
+        let changed = VALID.replacen("..~=\n.b~~\n", "..~=\n", 1);
+        let (app, path) = app_after_pressing(KeyCode::KeyR, &changed);
+        fs::remove_file(path).unwrap();
+
+        let settings = app.world().resource::<Settings>();
+
+        assert_eq!(settings.map.tiles().count(), 4);
     }
 
     #[test]
