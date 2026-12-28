@@ -57,6 +57,7 @@ fn main() -> AppExit {
                 map_view::spawn_map.run_if(resource_changed::<Settings>),
                 soldier::spawn_warband.run_if(resource_changed::<Settings>),
                 camera::control_camera,
+                control::track_drag,
                 control::select,
                 control::order,
                 movement::march,

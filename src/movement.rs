@@ -4,14 +4,16 @@ use bevy::prelude::*;
 
 use crate::{
     map::{BODY_RADIUS, TileMap},
-    route::plan,
+    route::{is_shortcut, plan, travel_time},
     settings::{Settings, TerrainSettings},
     soldier::Soldier,
 };
 
 /// A soldier this close to a corner goes on to the next point, when it can see it.
 const PASS_DISTANCE: f32 = 2.0 * BODY_RADIUS;
-/// How many times each frame the soldiers push each other apart.
+/// The furthest that a soldier walks before the next push, so that none steps past another.
+const MAX_STEP: f32 = BODY_RADIUS / 2.0;
+/// How many times each step the soldiers push each other apart.
 const PUSH_PASSES: usize = 4;
 /// Turns each push, in radians, so that soldiers that meet head on slide past each other.
 const PUSH_TWIST: f32 = 0.35;
@@ -27,16 +29,20 @@ pub fn walk(
     // A crowd cannot all touch one corner, so a soldier that is close and sees past it goes on.
     while let (Some(&corner), Some(&after)) = (soldier.route.front(), soldier.route.get(1))
         && soldier.position.distance(corner) < PASS_DISTANCE
-        && map.clear_line(soldier.position, after)
+        && is_shortcut(
+            map,
+            terrain,
+            soldier.position,
+            after,
+            travel_time(map, terrain, soldier.position, corner)
+                + travel_time(map, terrain, corner, after),
+        )
     {
         soldier.route.pop_front();
     }
     let mut seconds = seconds;
     while let Some(&point) = soldier.route.front() {
-        let factor = map
-            .tile_at(soldier.position)
-            .map_or(1.0, |tile| terrain.speed_factor(tile));
-        let pace = speed * factor;
+        let pace = speed * terrain.speed_at(map, soldier.position);
         let distance = soldier.position.distance(point);
         let reach = pace * seconds;
         let next = soldier.position.move_towards(point, reach);
@@ -76,13 +82,23 @@ pub fn push_apart(positions: &mut [Vec2], map: &TileMap) {
 }
 
 pub fn march(time: Res<Time>, settings: Res<Settings>, mut soldiers: Query<&mut Soldier>) {
-    for mut soldier in &mut soldiers {
+    let longest = MAX_STEP / settings.warband.speed;
+    let mut left = time.delta_secs();
+    while left > 0.0 {
+        let seconds = left.min(longest);
+        march_step(&settings, &mut soldiers, seconds);
+        left -= seconds;
+    }
+}
+
+fn march_step(settings: &Settings, soldiers: &mut Query<&mut Soldier>, seconds: f32) {
+    for mut soldier in soldiers.iter_mut() {
         walk(
             &mut soldier,
             &settings.map,
             &settings.terrain,
             settings.warband.speed,
-            time.delta_secs(),
+            seconds,
         );
     }
     let mut positions: Vec<Vec2> = soldiers.iter().map(|soldier| soldier.position).collect();
@@ -164,11 +180,12 @@ mod tests {
         assert_eq!(soldier.route.len(), 0);
     }
 
-    // The map is 4 by 3 tiles. The water in the last case is at column 2, row 1.
+    // The map is 4 by 3 tiles. The water and the bog of the last two cases are at column 2, row 1.
     #[rstest]
     #[case::close_and_in_sight("....\n....\n....\n", [0.5, 0.0], [1.0, 0.0], [1.0, 1.0], 1)]
     #[case::too_far("....\n....\n....\n", [0.3, 0.0], [1.0, 0.0], [1.0, 1.0], 2)]
     #[case::next_point_hidden("....\n..~.\n....\n", [1.0, -1.0], [1.5, -1.0], [0.5, 1.0], 2)]
+    #[case::shortcut_through_bog("....\n..b.\n....\n", [0.6, -0.9], [1.1, -0.9], [1.1, 1.0], 2)]
     fn skips_a_corner_only_when_close_and_in_sight(
         #[case] rows: &str,
         #[case] position: [f32; 2],
@@ -299,6 +316,49 @@ mod tests {
         let position = |soldier| app.world().get::<Soldier>(soldier).unwrap().position;
         assert!(position(walker).abs_diff_eq(Vec2::new(-2.9, -3.0), 1e-4));
         assert!(position(overlapping[0]).distance(position(overlapping[1])) > 0.59);
+    }
+
+    #[test]
+    fn a_long_frame_does_not_let_a_soldier_walk_through_another() {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.warband.soldiers = 1;
+        settings.map = open_ground();
+        let mut app = app(settings);
+        app.update();
+        let walker = app
+            .world_mut()
+            .spawn(with_route(Vec2::new(0.0, -3.0), &[Vec2::new(3.0, -3.0)]))
+            .id();
+        let stander = app
+            .world_mut()
+            .spawn(Soldier::at(Vec2::new(0.6, -3.0)))
+            .id();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(250));
+
+        app.update();
+
+        let position = |soldier| app.world().get::<Soldier>(soldier).unwrap().position;
+        assert!(
+            position(walker).x < position(stander).x,
+            "{} passed {}",
+            position(walker),
+            position(stander)
+        );
+    }
+
+    #[test]
+    fn a_push_into_water_slides_along_the_edge() {
+        let river = map(&"..~..\n".repeat(5));
+        // The second soldier is at the water edge and is pushed towards the water and down.
+        let edge = Vec2::new(-0.81, 0.1);
+        let mut positions = [Vec2::new(-1.1, -0.1), edge];
+
+        push_apart(&mut positions, &river);
+
+        assert!(river.standable(positions[1]), "{}", positions[1]);
+        assert!(positions[1].y > edge.y + 0.1, "{}", positions[1]);
     }
 
     /// The demo's own map and warband: all of them must get over the river, and none may get wet.

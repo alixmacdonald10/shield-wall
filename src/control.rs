@@ -1,16 +1,21 @@
 //! The mouse: left selects, right moves.
 
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::{
+    prelude::*,
+    shape::{Aabb3d, RayCast3d},
+    window::PrimaryWindow,
+};
 
 use crate::{
+    map::TileMap,
     settings::Settings,
-    soldier::{SOLDIER_HEIGHT, Selected, Soldier, order_move},
+    soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre, order_move},
 };
 
 /// A press that moves less than this, in window pixels, is a click and not a drag.
 const DRAG_PIXELS: f32 = 6.0;
-/// How far from a soldier a click still hits it, in tiles.
-const CLICK_REACH: f32 = 0.6;
+/// How much wider than its box a soldier is to a click, on each side, in tiles.
+const CLICK_PAD: f32 = 0.1;
 
 /// The left press that is going on: where it started and where the pointer is, in window pixels.
 #[derive(Resource, Default)]
@@ -25,12 +30,10 @@ impl Drag {
     }
 }
 
-pub fn select(
-    mut commands: Commands,
+/// Follows the left press and the pointer.
+pub fn track_drag(
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&Camera, &GlobalTransform)>,
-    soldiers: Query<(Entity, &Soldier)>,
     mut drag: ResMut<Drag>,
 ) {
     let cursor = window.cursor_position();
@@ -40,6 +43,17 @@ pub fn select(
     if let (Some((_, current)), Some(cursor)) = (&mut drag.0, cursor) {
         *current = cursor;
     }
+}
+
+/// Replaces the selection when the left button lifts.
+pub fn select(
+    mut commands: Commands,
+    mouse: Res<ButtonInput<MouseButton>>,
+    camera: Single<(&Camera, &GlobalTransform)>,
+    settings: Res<Settings>,
+    soldiers: Query<(Entity, &Soldier)>,
+    mut drag: ResMut<Drag>,
+) {
     if !mouse.just_released(MouseButton::Left) {
         return;
     }
@@ -49,29 +63,14 @@ pub fn select(
     };
 
     let (camera, view) = *camera;
-    let chosen: Vec<Entity> = if let Some(area) = area {
-        soldiers
-            .iter()
-            .filter(|(_, soldier)| {
-                let body = Vec3::new(soldier.position.x, SOLDIER_HEIGHT / 2.0, soldier.position.y);
-                camera
-                    .world_to_viewport(view, body)
-                    .is_ok_and(|shown| area.contains(shown))
-            })
-            .map(|(entity, _)| entity)
-            .collect()
-    } else {
-        point_under(camera, view, released, SOLDIER_HEIGHT / 2.0)
-            .and_then(|point| {
-                soldiers
-                    .iter()
-                    .map(|(entity, soldier)| (entity, soldier.position.distance(point)))
-                    .filter(|&(_, distance)| distance <= CLICK_REACH)
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-            })
-            .map(|(entity, _)| entity)
+    let chosen: Vec<Entity> = match area {
+        Some(area) => in_box(camera, view, area, &settings.map, &soldiers),
+        None => camera
+            .viewport_to_world(view, released)
+            .ok()
+            .and_then(|ray| under_pointer(ray, &settings.map, &soldiers))
             .into_iter()
-            .collect()
+            .collect(),
     };
     for (entity, _) in &soldiers {
         commands.entity(entity).remove::<Selected>();
@@ -79,6 +78,45 @@ pub fn select(
     for entity in chosen {
         commands.entity(entity).insert(Selected);
     }
+}
+
+/// The soldiers that show inside the box.
+fn in_box(
+    camera: &Camera,
+    view: &GlobalTransform,
+    area: Rect,
+    map: &TileMap,
+    soldiers: &Query<(Entity, &Soldier)>,
+) -> Vec<Entity> {
+    soldiers
+        .iter()
+        .filter(|(_, soldier)| {
+            camera
+                .world_to_viewport(view, body_centre(map, soldier.position))
+                .is_ok_and(|shown| area.contains(shown))
+        })
+        .map(|(entity, _)| entity)
+        .collect()
+}
+
+/// The soldier whose box the pointer ray meets first.
+fn under_pointer(
+    ray: Ray3d,
+    map: &TileMap,
+    soldiers: &Query<(Entity, &Soldier)>,
+) -> Option<Entity> {
+    let cast = RayCast3d::from_ray(ray, f32::MAX);
+    let half_width = SOLDIER_WIDTH / 2.0 + CLICK_PAD;
+    let half_size = Vec3::new(half_width, SOLDIER_HEIGHT / 2.0, half_width);
+    soldiers
+        .iter()
+        .filter_map(|(entity, soldier)| {
+            let solid = Aabb3d::new(body_centre(map, soldier.position), half_size);
+            cast.aabb_intersection_at(&solid)
+                .map(|distance| (entity, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(entity, _)| entity)
 }
 
 /// Sends the selected soldiers to the ground under the pointer when the right button lifts.
@@ -95,23 +133,22 @@ pub fn order(
     let (camera, view) = *camera;
     let Some(target) = window
         .cursor_position()
-        .and_then(|cursor| point_under(camera, view, cursor, 0.0))
+        .and_then(|cursor| ground_under(camera, view, cursor))
     else {
         return;
     };
-    let mut chosen: Vec<_> = selected.iter_mut().collect();
     order_move(
         &settings.map,
         &settings.terrain,
-        chosen.iter_mut().map(|soldier| &mut **soldier),
+        selected.iter_mut().map(Mut::into_inner),
         target,
     );
 }
 
-/// Where the pointer meets the flat plane at `height`, as (world X, world Z).
-fn point_under(camera: &Camera, view: &GlobalTransform, cursor: Vec2, height: f32) -> Option<Vec2> {
+/// Where the pointer meets the ground, as (world X, world Z).
+fn ground_under(camera: &Camera, view: &GlobalTransform, cursor: Vec2) -> Option<Vec2> {
     let ray = camera.viewport_to_world(view, cursor).ok()?;
-    let point = ray.plane_intersection_point(Vec3::Y * height, InfinitePlane3d::new(Vec3::Y))?;
+    let point = ray.plane_intersection_point(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
     Some(point.xz())
 }
 
@@ -121,7 +158,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::{camera::CameraRig, map::TileMap};
+    use crate::camera::CameraRig;
 
     const LEFT: Vec2 = Vec2::new(-3.0, 0.0);
     const MIDDLE: Vec2 = Vec2::new(0.0, 0.0);
@@ -161,17 +198,20 @@ mod tests {
     }
 
     fn app() -> (App, [Entity; 3]) {
+        app_with([LEFT, MIDDLE, RIGHT])
+    }
+
+    fn app_with<const N: usize>(positions: [Vec2; N]) -> (App, [Entity; N]) {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
         settings.map = TileMap::parse(&"..........\n".repeat(10)).unwrap();
         let mut app = App::new();
         app.insert_resource(settings)
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<Drag>()
-            .add_systems(Update, (select, order).chain());
+            .add_systems(Update, (track_drag, select, order).chain());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn(test_camera());
-        let soldiers =
-            [LEFT, MIDDLE, RIGHT].map(|position| app.world_mut().spawn(Soldier::at(position)).id());
+        let soldiers = positions.map(|position| app.world_mut().spawn(Soldier::at(position)).id());
         (app, soldiers)
     }
 
@@ -202,7 +242,7 @@ mod tests {
         frame(app, to, MouseButton::Left, false);
     }
 
-    fn selected(app: &App, soldiers: [Entity; 3]) -> [bool; 3] {
+    fn selected<const N: usize>(app: &App, soldiers: [Entity; N]) -> [bool; N] {
         soldiers.map(|soldier| app.world().get::<Selected>(soldier).is_some())
     }
 
@@ -227,6 +267,24 @@ mod tests {
     ) {
         let (mut app, soldiers) = app();
         drag(&mut app, body(LEFT), body(LEFT));
+
+        drag(&mut app, cursor, cursor);
+
+        assert_eq!(selected(&app, soldiers), expected);
+    }
+
+    /// Two soldiers one behind the other, as close as a group stands. The second one is in front.
+    #[rstest]
+    #[case::middle_of_the_front_top(on_screen(Vec2::new(0.0, 0.8), SOLDIER_HEIGHT), [false, true])]
+    #[case::behind_the_middle_of_the_front_top(on_screen(Vec2::new(0.0, 0.65), SOLDIER_HEIGHT), [false, true])]
+    #[case::back_of_the_rear_top(on_screen(Vec2::new(0.0, -0.23), SOLDIER_HEIGHT), [true, false])]
+    #[case::just_beside_the_rear_one(body(Vec2::new(0.3, 0.0)), [true, false])]
+    #[case::beside_them(body(Vec2::new(0.6, 0.0)), [false, false])]
+    fn a_click_selects_the_box_that_is_seen_under_the_pointer(
+        #[case] cursor: Vec2,
+        #[case] expected: [bool; 2],
+    ) {
+        let (mut app, soldiers) = app_with([Vec2::ZERO, Vec2::new(0.0, 0.8)]);
 
         drag(&mut app, cursor, cursor);
 

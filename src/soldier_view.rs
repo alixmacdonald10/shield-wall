@@ -6,12 +6,10 @@ use bevy::prelude::*;
 
 use crate::{
     control::Drag,
-    map_view::tile_top,
     settings::Settings,
-    soldier::{SOLDIER_HEIGHT, Selected, Soldier},
+    soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre},
 };
 
-const SOLDIER_WIDTH: f32 = 0.5;
 const RING_RADIUS: f32 = 0.42;
 /// Lifts the ring off the ground, so that the tile does not cover it.
 const RING_LIFT: f32 = 0.03;
@@ -58,12 +56,7 @@ pub fn dress_soldiers(
 
 pub fn place_soldiers(settings: Res<Settings>, mut soldiers: Query<(&Soldier, &mut Transform)>) {
     for (soldier, mut transform) in &mut soldiers {
-        let ground = ground_at(&settings, soldier.position);
-        transform.translation = Vec3::new(
-            soldier.position.x,
-            ground + SOLDIER_HEIGHT / 2.0,
-            soldier.position.y,
-        );
+        transform.translation = body_centre(&settings.map, soldier.position);
     }
 }
 
@@ -74,7 +67,7 @@ pub fn ring_selected(
 ) {
     let flat = Quat::from_rotation_x(FRAC_PI_2);
     for soldier in &selected {
-        let height = ground_at(&settings, soldier.position) + RING_LIFT;
+        let height = settings.map.ground_height(soldier.position) + RING_LIFT;
         let centre = Vec3::new(soldier.position.x, height, soldier.position.y);
         gizmos.circle(
             Isometry3d::new(centre, flat),
@@ -95,8 +88,4 @@ pub fn show_drag_box(drag: Res<Drag>, frame: Single<(&mut Node, &mut Visibility)
     node.width = Val::Px(area.width());
     node.height = Val::Px(area.height());
     *visibility = Visibility::Inherited;
-}
-
-fn ground_at(settings: &Settings, point: Vec2) -> f32 {
-    settings.map.tile_at(point).map_or(0.0, tile_top)
 }

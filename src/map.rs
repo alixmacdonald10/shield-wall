@@ -20,6 +20,19 @@ pub enum Tile {
     Ford,
 }
 
+impl Tile {
+    /// The height of the ground on the tile. Water and bog sit lower than grass.
+    #[must_use]
+    pub fn top(self) -> f32 {
+        match self {
+            Self::Grass => 0.0,
+            Self::Bog => -0.08,
+            Self::DeepWater => -0.3,
+            Self::Ford => -0.15,
+        }
+    }
+}
+
 /// A rectangle of tiles. One tile is one world unit, and the map centre is the world origin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileMap {
@@ -101,6 +114,12 @@ impl TileMap {
         let (column, row) = self.cell_at(point)?;
         let index = usize::from(row) * usize::from(self.width) + usize::from(column);
         self.tiles.get(index).copied()
+    }
+
+    /// The height of the ground at the point. Off the map counts as grass.
+    #[must_use]
+    pub fn ground_height(&self, point: Vec2) -> f32 {
+        self.tile_at(point).map_or(0.0, Tile::top)
     }
 
     /// True when the point is on the map and not in deep water.

@@ -80,8 +80,14 @@ pub struct TerrainSettings {
 }
 
 impl TerrainSettings {
+    /// The part of the normal speed that a soldier keeps at the point. Off the map counts as grass.
     #[must_use]
-    pub fn speed_factor(&self, tile: Tile) -> f32 {
+    pub fn speed_at(&self, map: &TileMap, point: Vec2) -> f32 {
+        map.tile_at(point)
+            .map_or(1.0, |tile| self.speed_factor(tile))
+    }
+
+    fn speed_factor(&self, tile: Tile) -> f32 {
         match tile {
             Tile::Bog => self.bog_speed,
             Tile::Ford => self.crossing_speed,
@@ -260,6 +266,17 @@ rows = """
         let settings = Settings::parse(VALID).unwrap();
 
         assert!((settings.terrain.speed_factor(tile) - factor).abs() < f32::EPSILON);
+    }
+
+    #[rstest]
+    #[case::in_bog(Vec2::new(-0.5, 0.5), 0.4)]
+    #[case::off_the_map(Vec2::new(9.0, 0.0), 1.0)]
+    fn gives_the_speed_of_the_ground_under_a_point(#[case] point: Vec2, #[case] factor: f32) {
+        let settings = Settings::parse(VALID).unwrap();
+
+        let speed = settings.terrain.speed_at(&settings.map, point);
+
+        assert!((speed - factor).abs() < f32::EPSILON);
     }
 
     #[test]

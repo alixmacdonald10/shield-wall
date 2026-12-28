@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub const SOLDIER_HEIGHT: f32 = 0.9;
+pub const SOLDIER_WIDTH: f32 = 0.5;
 
 /// How far the warband starts from the bottom edge of the map, in tiles.
 const START_FROM_EDGE: f32 = 4.0;
@@ -34,6 +35,13 @@ impl Soldier {
 
 #[derive(Component)]
 pub struct Selected;
+
+/// The middle of the box of a soldier that stands at the point.
+#[must_use]
+pub fn body_centre(map: &TileMap, position: Vec2) -> Vec3 {
+    let height = map.ground_height(position) + SOLDIER_HEIGHT / 2.0;
+    Vec3::new(position.x, height, position.y)
+}
 
 /// Replaces all soldiers with a new warband at the bottom of the map.
 pub fn spawn_warband(
@@ -140,6 +148,26 @@ mod tests {
         assert!(
             ends.iter().all(|end| end.distance(target) < 1.0),
             "{ends:?}"
+        );
+    }
+
+    #[test]
+    fn an_order_stops_a_soldier_that_gets_no_place() {
+        let settings = settings(1, ".\n");
+        let old = Vec2::new(0.1, 0.1);
+        let mut soldiers = [-0.1, 0.1].map(|x| {
+            let mut soldier = Soldier::at(Vec2::new(x, 0.0));
+            soldier.route.push_back(old);
+            soldier
+        });
+
+        order_move(&settings.map, &settings.terrain, &mut soldiers, Vec2::ZERO);
+
+        let routes = soldiers.map(|soldier| soldier.route);
+        assert_eq!(routes.iter().filter(|route| route.is_empty()).count(), 1);
+        assert!(
+            routes.iter().all(|route| !route.contains(&old)),
+            "{routes:?}"
         );
     }
 

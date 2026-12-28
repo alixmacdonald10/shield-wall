@@ -31,7 +31,30 @@ pub fn plan(
         .chain(centres)
         .chain(iter::once(to))
         .collect();
-    Some(smooth(map, terrain, &points))
+    let route = smooth(map, terrain, &points);
+    // `smooth` stops at the first point that it cannot skip, so it can miss that the target is in reach.
+    if is_shortcut(
+        map,
+        terrain,
+        from,
+        to,
+        route_time(map, terrain, from, &route),
+    ) {
+        return Some(VecDeque::from([to]));
+    }
+    Some(route)
+}
+
+/// True when the straight walk is open and takes no longer than `time`.
+#[must_use]
+pub fn is_shortcut(
+    map: &TileMap,
+    terrain: &TerrainSettings,
+    from: Vec2,
+    to: Vec2,
+    time: f32,
+) -> bool {
+    map.clear_line(from, to) && travel_time(map, terrain, from, to) <= time + TIME_SLACK
 }
 
 /// The tiles from `start` to `goal` that take the least time (A*).
@@ -102,9 +125,7 @@ fn smooth(map: &TileMap, terrain: &TerrainSettings, points: &[Vec2]) -> VecDeque
         let mut along = time(points[anchor], points[next]);
         while let Some(&further) = points.get(next + 1) {
             along += time(points[next], further);
-            if !map.clear_line(points[anchor], further)
-                || time(points[anchor], further) > along + TIME_SLACK
-            {
+            if !is_shortcut(map, terrain, points[anchor], further, along) {
                 break;
             }
             next += 1;
@@ -116,17 +137,24 @@ fn smooth(map: &TileMap, terrain: &TerrainSettings, points: &[Vec2]) -> VecDeque
 }
 
 /// The time to walk a straight line at a speed of one tile each second on grass.
-fn travel_time(map: &TileMap, terrain: &TerrainSettings, from: Vec2, to: Vec2) -> f32 {
+#[must_use]
+pub fn travel_time(map: &TileMap, terrain: &TerrainSettings, from: Vec2, to: Vec2) -> f32 {
     let length = from.distance(to);
     let steps = line_steps(length);
     (0..steps)
         .map(|step| {
             let middle = from.lerp(to, (f32::from(step) + 0.5) / f32::from(steps));
-            let factor = map
-                .tile_at(middle)
-                .map_or(1.0, |tile| terrain.speed_factor(tile));
-            length / f32::from(steps) / factor
+            length / f32::from(steps) / terrain.speed_at(map, middle)
         })
+        .sum()
+}
+
+/// The time to walk all of a route, in the same measure as `travel_time`.
+fn route_time(map: &TileMap, terrain: &TerrainSettings, from: Vec2, route: &VecDeque<Vec2>) -> f32 {
+    iter::once(&from)
+        .chain(route)
+        .zip(route)
+        .map(|(start, end)| travel_time(map, terrain, *start, *end))
         .sum()
 }
 
@@ -153,14 +181,6 @@ mod tests {
             .chain(route)
             .zip(route)
             .all(|(start, end)| map.clear_line(*start, *end))
-    }
-
-    fn time_of(map: &TileMap, from: Vec2, route: &VecDeque<Vec2>) -> f32 {
-        iter::once(&from)
-            .chain(route)
-            .zip(route)
-            .map(|(start, end)| travel_time(map, &TERRAIN, *start, *end))
-            .sum()
     }
 
     #[rstest]
@@ -235,7 +255,7 @@ mod tests {
         let route = plan(&map, &TERRAIN, from, to).unwrap();
 
         // Straight through takes 10.5, and round takes less than 7.5.
-        assert!(time_of(&map, from, &route) < 7.5, "{route:?}");
+        assert!(route_time(&map, &TERRAIN, from, &route) < 7.5, "{route:?}");
         assert_eq!(route.back(), Some(&to));
     }
 
@@ -251,6 +271,22 @@ mod tests {
         let (from, to) = (map.centre((0, 1)), map.centre((6, 1)));
 
         assert_eq!(plan(&map, &terrain, from, to).unwrap(), [to]);
+    }
+
+    #[test]
+    fn takes_the_straight_line_when_the_tile_path_is_slower() {
+        let map = map(".................\n\
+             .................\n\
+             ......bbbbb......\n\
+             .....bbbbbbb.....\n\
+             ....bbbbbbbbb....\n\
+             .....bbbbbbb.....\n\
+             ......bbbbb......\n\
+             .................\n\
+             .................\n");
+        let (from, to) = (Vec2::new(-2.37, 2.01), Vec2::new(-2.67, -0.55));
+
+        assert_eq!(plan(&map, &TERRAIN, from, to).unwrap(), [to]);
     }
 
     /// Dry tiles that touch along a side, starting at `start`.
