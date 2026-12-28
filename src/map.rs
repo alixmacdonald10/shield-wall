@@ -90,20 +90,22 @@ mod tests {
 
     #[test]
     fn reads_every_tile_at_its_place() {
-        let map = TileMap::parse(".b\n~=\n").unwrap();
+        let map = TileMap::parse(".b.\n~=.\n").unwrap();
 
         let tiles: Vec<_> = map.tiles().collect();
 
         assert_eq!(
             tiles,
             [
-                (Vec2::new(-0.5, -0.5), Tile::Grass),
-                (Vec2::new(0.5, -0.5), Tile::Bog),
-                (Vec2::new(-0.5, 0.5), Tile::DeepWater),
-                (Vec2::new(0.5, 0.5), Tile::Ford),
+                (Vec2::new(-1.0, -0.5), Tile::Grass),
+                (Vec2::new(0.0, -0.5), Tile::Bog),
+                (Vec2::new(1.0, -0.5), Tile::Grass),
+                (Vec2::new(-1.0, 0.5), Tile::DeepWater),
+                (Vec2::new(0.0, 0.5), Tile::Ford),
+                (Vec2::new(1.0, 0.5), Tile::Grass),
             ]
         );
-        assert_eq!(map.half_extent(), Vec2::new(1.0, 1.0));
+        assert_eq!(map.half_extent(), Vec2::new(1.5, 1.0));
     }
 
     #[rstest]

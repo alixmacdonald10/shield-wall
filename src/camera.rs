@@ -159,18 +159,30 @@ mod tests {
         assert!((rig.distance - distance).abs() < 1e-4, "{}", rig.distance);
     }
 
-    #[test]
-    fn looks_down_at_the_focus_from_the_set_distance() {
+    #[rstest]
+    #[case::sideways(0.0, Vec2::X, Vec3::new(5.0, 0.0, 0.0), Vec2::Y)]
+    #[case::forward(0.0, Vec2::Y, Vec3::new(0.0, 0.0, -5.0), Vec2::Y)]
+    #[case::turned_left(FRAC_PI_2, Vec2::ZERO, Vec3::ZERO, Vec2::X)]
+    #[case::turned_right(-FRAC_PI_2, Vec2::ZERO, Vec3::ZERO, Vec2::NEG_X)]
+    fn looks_down_at_the_focus_from_the_set_distance(
+        #[case] yaw: f32,
+        #[case] input: Vec2,
+        #[case] focus: Vec3,
+        #[case] side: Vec2,
+    ) {
         let mut rig = CameraRig::new(20.0);
-        rig.pan(Vec2::X, 5.0, WIDE);
-        let focus = Vec3::new(5.0, 0.0, 0.0);
+        rig.turn(yaw);
+        rig.pan(input, 5.0, WIDE);
 
         let transform = rig.transform(FRAC_PI_4);
 
+        // At 45 degrees the camera is as far out, to `side` in world (X, Z), as it is high.
+        let leg = 10.0 * SQRT_2;
+        let expected = focus + Vec3::new(side.x * leg, leg, side.y * leg);
         assert!(
-            transform
-                .translation
-                .abs_diff_eq(focus + Vec3::new(0.0, 14.142_136, 14.142_136), 1e-4)
+            transform.translation.abs_diff_eq(expected, 1e-4),
+            "{}",
+            transform.translation
         );
         assert!(
             transform
@@ -254,6 +266,28 @@ mod tests {
         let (sin, cos) = SETTINGS.pitch_degrees.to_radians().sin_cos();
         let expected = Vec3::new(0.0, sin, cos) * SETTINGS.max_distance;
         assert!(transform.translation.abs_diff_eq(expected, 1e-4));
+    }
+
+    /// Swaps in a map that is 8 tiles wide and 6 deep, with a shorter furthest distance.
+    fn shrink_the_map(app: &mut App) {
+        let rows = format!("{}\n", ".".repeat(8)).repeat(6);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.map = TileMap::parse(&rows).unwrap();
+        settings.camera.max_distance = 30.0;
+        app.update();
+    }
+
+    #[rstest]
+    #[case::far_right_corner(&[KeyCode::KeyW, KeyCode::KeyD], Vec2::new(4.0, -3.0))]
+    #[case::near_left_corner(&[KeyCode::KeyS, KeyCode::KeyA], Vec2::new(-4.0, 3.0))]
+    fn keys_and_a_reload_keep_the_camera_in_range(#[case] keys: &[KeyCode], #[case] corner: Vec2) {
+        let (mut app, camera) = app_with_camera(keys, AccumulatedMouseScroll::default());
+
+        shrink_the_map(&mut app);
+
+        let rig = app.world().get::<CameraRig>(camera).unwrap();
+        assert_near(rig.focus, corner);
+        assert!((rig.distance - 30.0).abs() < 1e-4, "{}", rig.distance);
     }
 
     proptest! {

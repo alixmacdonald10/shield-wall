@@ -269,6 +269,26 @@ rows = """
         (app, path)
     }
 
+    #[test]
+    fn a_held_r_reads_the_file_only_once() {
+        let (mut app, path) = app_after_pressing(KeyCode::KeyR, VALID);
+        fs::write(
+            &path,
+            VALID.replacen("pan_speed = 20.0", "pan_speed = 5.0", 1),
+        )
+        .unwrap();
+        // `clear` ends the first frame of the press. R stays held.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+
+        app.update();
+        fs::remove_file(path).unwrap();
+
+        let settings = app.world().resource::<Settings>();
+        assert!((settings.camera.pan_speed - 20.0).abs() < f32::EPSILON);
+    }
+
     #[rstest]
     #[case::good_file_on_r(KeyCode::KeyR, "pan_speed = 5.0", 5.0)]
     #[case::bad_file_on_r(KeyCode::KeyR, "pan_speed = -5.0", 20.0)]
