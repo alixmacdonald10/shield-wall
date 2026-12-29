@@ -140,6 +140,8 @@ Details: giants wake, chase and swing. Health, death, the end of the battle and 
 Outcome: position and formation matter.
 Details: wall protection, knockback (none in a braced wall), hits from behind and deaths in the river.
 
+TODO, from playing stage 4: a wall gives no protection yet, so it mostly loses, and the giants feel too strong. Protection must be a large defence buff, which is the whole point of a shield wall. Depth must count for more than width: now a very wide, thin wall does best. Set the strength of the giants again once walls protect.
+
 ### Stage 6
 
 Outcome: the player manages tired soldiers.

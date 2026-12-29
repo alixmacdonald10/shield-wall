@@ -178,6 +178,8 @@ pub fn drive_giants(
                 };
             }
             Act::WindingUp { facing, .. } => {
+                // TODO: a shield wall gives no protection yet, so it mostly loses. A wall must take
+                // far less damage from the front, more rows more so. Then set how hard giants hit.
                 for (soldier, mut health) in &mut soldiers {
                     if in_swing(from, facing, soldier.position, numbers.reach) {
                         health.left -= numbers.damage;
