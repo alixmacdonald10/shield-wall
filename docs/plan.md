@@ -39,6 +39,7 @@ The demo works if:
 - Select soldiers and right-drag a line. An arrow shows which way the wall faces.
 - A wall needs at least two soldiers. A right-drag with one selected moves them instead. A wall that is down to one soldier breaks up.
 - X takes the selected soldiers out of their wall and stops them where they are, on the move too. Select all of a wall to cancel it.
+- The wall leaves a gap where a soldier stands who has left it. It closes up when they walk off.
 - The drag direction sets the facing. A line drawn from left to right faces up the screen.
 - A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.

@@ -183,7 +183,7 @@ impl StandingWalls<'_, '_> {
                 continue;
             }
             let deepest = taken.iter().map(|&place| wall.places[place].rank).max();
-            fill_gaps(&wall.places, wall.front.files, &mut taken);
+            fill_gaps(&wall.places, wall.front.files, &[], &mut taken);
             // Each column that keeps a soldier, back to the rearmost rank that a soldier stands in now.
             // A soldier who steps up walks through that ground.
             let columns = wall.places.iter().filter(|other| {
@@ -440,13 +440,20 @@ pub fn return_to_posts(
     }
 }
 
-/// Soldiers from behind take the empty places. A wall with fewer than `MIN_WALL` soldiers is removed,
+/// Soldiers from behind take the empty places. A place that a loose soldier stands on is not empty,
+/// because whoever took it would shove them away. A wall with fewer than `MIN_WALL` soldiers is removed,
 /// and whoever is left in it is a loose soldier again.
 pub fn close_ranks(
     mut commands: Commands,
     walls: Query<(Entity, &Wall)>,
     mut members: Query<(Entity, &mut InWall, &mut Soldier)>,
+    loose: Query<&Soldier, Without<InWall>>,
 ) {
+    let standing: Vec<Vec2> = loose
+        .iter()
+        .filter(|soldier| soldier.route.is_empty())
+        .map(|soldier| soldier.position)
+        .collect();
     for (id, wall) in &walls {
         let mut taken: Vec<usize> = members
             .iter()
@@ -460,7 +467,15 @@ pub fn close_ranks(
             commands.entity(id).despawn();
             continue;
         }
-        fill_gaps(&wall.places, wall.front.files, &mut taken);
+        let blocked: Vec<usize> = (0..wall.places.len())
+            .filter(|&place| {
+                let at = wall.places[place].position;
+                standing
+                    .iter()
+                    .any(|other| other.distance(at) < 2.0 * BODY_RADIUS)
+            })
+            .collect();
+        fill_gaps(&wall.places, wall.front.files, &blocked, &mut taken);
         let in_this_wall = members
             .iter_mut()
             .filter(|(_, member, _)| member.wall == id);
@@ -549,10 +564,10 @@ pub fn hold_places(
 
 /// Moves soldiers forward to the empty places, and draws the rearmost rank together in the middle.
 /// `taken` holds the place of each soldier. `files` is the width of the wall.
-fn fill_gaps(places: &[Place], files: u16, taken: &mut [usize]) {
+fn fill_gaps(places: &[Place], files: u16, blocked: &[usize], taken: &mut [usize]) {
     // The front rank first, so that a place which empties behind is filled in turn.
     for (gap, empty) in places.iter().enumerate() {
-        if taken.contains(&gap) {
+        if taken.contains(&gap) || blocked.contains(&gap) {
             continue;
         }
         let distance = |place: usize| places[place].position.distance_squared(empty.position);
@@ -563,12 +578,12 @@ fn fill_gaps(places: &[Place], files: u16, taken: &mut [usize]) {
             taken[soldier] = gap;
         }
     }
-    centre_last_rank(places, files, taken);
+    centre_last_rank(places, files, blocked, taken);
 }
 
 /// Puts the soldiers of the rearmost rank side by side, as near the middle as they can be.
 /// Of two places that are as near, it takes the one with the shorter walk. The order stays.
-fn centre_last_rank(places: &[Place], files: u16, taken: &mut [usize]) {
+fn centre_last_rank(places: &[Place], files: u16, blocked: &[usize], taken: &mut [usize]) {
     let Some(rank) = taken.iter().map(|&place| places[place].rank).max() else {
         return;
     };
@@ -579,6 +594,7 @@ fn centre_last_rank(places: &[Place], files: u16, taken: &mut [usize]) {
     soldiers.sort_by_key(|&soldier| file(taken[soldier]));
     let mut free: Vec<usize> = (0..places.len())
         .filter(|&place| places[place].rank == rank)
+        .filter(|place| taken.contains(place) || !blocked.contains(place))
         .collect();
     free.sort_by_key(|&place| file(place));
     let nearest_the_middle = free.windows(soldiers.len()).min_by_key(|run| {
@@ -798,7 +814,7 @@ mod tests {
         let mut taken: Vec<usize> = (0..places.len())
             .filter(|&place| !leaving.contains(&(places[place].rank, places[place].file)))
             .collect();
-        fill_gaps(&places, width(files, soldiers), &mut taken);
+        fill_gaps(&places, width(files, soldiers), &[], &mut taken);
         let mut stand: Vec<(u16, u16)> = taken
             .iter()
             .map(|&place| (places[place].rank, places[place].file))
@@ -845,7 +861,7 @@ mod tests {
             let count = taken.len();
             let files = width(files, soldiers);
 
-            fill_gaps(&places, files, &mut taken);
+            fill_gaps(&places, files, &[], &mut taken);
 
             let last = taken.iter().map(|&place| places[place].rank).max().unwrap();
             let mut in_last: Vec<u16> = taken
@@ -861,7 +877,7 @@ mod tests {
                 prop_assert!(ahead.rank >= last || taken.contains(&place));
             }
             let once = taken.clone();
-            fill_gaps(&places, files, &mut taken);
+            fill_gaps(&places, files, &[], &mut taken);
             prop_assert_eq!(&taken, &once);
             let mut unique = once;
             unique.sort_unstable();
@@ -1573,6 +1589,103 @@ mod tests {
         }
     }
 
+    // The wall must not send anyone onto them, because that shoves them out of the way.
+    #[rstest]
+    #[case::one_of_the_front(30, |place: &Place| place.rank == 0 && place.position.x.abs() < 0.3)]
+    #[case::the_whole_front(30, |place: &Place| place.rank == 0)]
+    #[case::the_left_half(30, |place: &Place| place.position.x < 0.0)]
+    #[case::the_middle_of_a_single_rank(10, |place: &Place| place.file == 5)]
+    fn a_soldier_who_leaves_and_stands_still_is_not_shoved(
+        #[case] size: usize,
+        #[case] leaves: fn(&Place) -> bool,
+    ) {
+        let mut app = battlefield();
+        let ids = soldier_ids(&mut app);
+        draw_some(&mut app, &ids[..size], [-3.0, 6.0, 3.0, 6.0]);
+        run(&mut app, 30);
+        let leaving: Vec<(Entity, Vec2)> = ids[..size]
+            .iter()
+            .filter(|&&id| {
+                let member = in_wall(&app, id).unwrap();
+                leaves(&app.world().get::<Wall>(member.wall).unwrap().places[member.place])
+            })
+            .map(|&id| (id, position(&app, id)))
+            .collect();
+        assert_ne!(leaving.len(), 0);
+
+        for &(id, _) in &leaving {
+            app.world_mut().entity_mut(id).remove::<InWall>();
+        }
+        run(&mut app, 10);
+
+        for (id, stood) in leaving {
+            let now = position(&app, id);
+            assert!(now.distance(stood) < 0.05, "{stood} -> {now}");
+        }
+    }
+
+    // The soldier in the rear takes the empty front place, unless a loose one is in the way.
+    #[rstest]
+    #[case::one_stands_on_it(Vec2::ZERO, false, 2)]
+    #[case::one_stands_close_by(Vec2::new(-0.5, 0.0), false, 2)]
+    #[case::one_stands_clear_of_it(Vec2::new(-0.7, 0.0), false, 0)]
+    #[case::one_walks_past(Vec2::ZERO, true, 0)]
+    fn a_place_with_a_loose_soldier_on_it_is_not_filled(
+        #[case] loose: Vec2,
+        #[case] walking: bool,
+        #[case] place: usize,
+    ) {
+        let mut app = app(open_ground());
+        let wall = two_by_two(&mut app);
+        join(&mut app, Vec2::X, wall, 1);
+        let rear = join(&mut app, Vec2::Y, wall, 2);
+        let mut bystander = Soldier::at(loose);
+        if walking {
+            bystander.route.push_back(Vec2::new(-5.0, 0.0));
+        }
+        app.world_mut().spawn(bystander);
+
+        app.world_mut().run_system_once(close_ranks).unwrap();
+
+        assert_eq!(in_wall(&app, rear).unwrap().place, place);
+    }
+
+    // Three places in front, and three behind them. The rear soldier belongs in the middle.
+    #[rstest]
+    #[case::the_middle_is_free(None, 3, 4)]
+    #[case::one_stands_in_the_middle(Some(Vec2::new(1.0, 1.0)), 3, 3)]
+    #[case::one_stands_where_the_rear_soldier_is_going(Some(Vec2::new(1.0, 1.0)), 4, 4)]
+    fn the_rear_row_closes_up_around_a_loose_soldier(
+        #[case] loose: Option<Vec2>,
+        #[case] starts_at: usize,
+        #[case] ends_at: usize,
+    ) {
+        let mut app = app(open_ground());
+        let places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)].map(|(rank, file)| Place {
+            rank,
+            file,
+            position: Vec2::new(file.into(), rank.into()),
+        });
+        let wall = app
+            .world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, Vec2::X * 2.0, 3, 1.0).unwrap(),
+                places: places.to_vec(),
+            })
+            .id();
+        for (place, at) in places.iter().enumerate().take(3) {
+            join(&mut app, at.position, wall, place);
+        }
+        let rear = join(&mut app, places[starts_at].position, wall, starts_at);
+        if let Some(position) = loose {
+            app.world_mut().spawn(Soldier::at(position));
+        }
+
+        app.world_mut().run_system_once(close_ranks).unwrap();
+
+        assert_eq!(in_wall(&app, rear).unwrap().place, ends_at);
+    }
+
     #[rstest]
     #[case::three_are_a_wall(3, 3, 1)]
     #[case::two_are_a_wall(2, 2, 1)]
@@ -2034,6 +2147,7 @@ mod tests {
 
         for &id in &front {
             app.world_mut().entity_mut(id).remove::<InWall>();
+            app.world_mut().get_mut::<Soldier>(id).unwrap().position += Vec2::new(0.0, -2.0);
         }
         // Push one soldier of the wall well off their place.
         let pushed = app
