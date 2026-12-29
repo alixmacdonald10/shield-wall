@@ -9,7 +9,7 @@ use crate::{
     route::plan,
     settings::Settings,
     soldier::Soldier,
-    wall::{Front, InWall, Place, Post, StandingWalls, Wall, take_places},
+    wall::{Front, InWall, Place, Post, StandingWalls, Wall, on_place, take_places},
 };
 
 /// A chasing soldier finds a new route when the giant is this far from the end of the old one.
@@ -225,7 +225,7 @@ fn lay_out(
 fn fights(soldier: Vec2, place: Vec2, facing: Vec2, giant: Vec2) -> bool {
     in_reach(soldier, giant)
         // A wall that marches past has soldiers in reach who are not on their places.
-        && soldier.distance(place) < 2.0 * BODY_RADIUS
+        && on_place(soldier, place)
         // A wall turns round to a giant at its back.
         && (giant - soldier).dot(facing) >= -BODY_RADIUS
 }

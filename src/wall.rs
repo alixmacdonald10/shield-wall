@@ -562,6 +562,12 @@ pub fn trade_places(walls: Query<&Wall>, mut members: Query<(&mut InWall, &mut S
     }
 }
 
+/// True when a soldier is on their place, or beside it: another soldier can stand on it for a while.
+#[must_use]
+pub fn on_place(soldier: Vec2, place: Vec2) -> bool {
+    soldier.distance(place) < 2.0 * BODY_RADIUS
+}
+
 /// Sends a soldier who was pushed off their place back to it. A soldier who gets nowhere stops,
 /// until the place changes or something moves them.
 pub fn hold_places(
@@ -592,8 +598,7 @@ pub fn hold_places(
         if !soldier.route.is_empty() {
             continue;
         }
-        // Beside the place counts, because another soldier can stand on it for a while.
-        if away < 2.0 * BODY_RADIUS {
+        if on_place(soldier.position, place.position) {
             member.formed = true;
         }
         if away > HOLD_SLACK {
@@ -1028,6 +1033,14 @@ mod tests {
             .collect();
         ends.sort_by(f32::total_cmp);
         assert_eq!(ends, [-1.0, 0.0, 1.0]);
+    }
+
+    #[rstest]
+    #[case::on_it(0.0, true)]
+    #[case::beside_it(0.59, true)]
+    #[case::a_body_away(0.61, false)]
+    fn a_soldier_is_on_a_place_that_they_stand_on_or_beside(#[case] away: f32, #[case] on: bool) {
+        assert_eq!(on_place(Vec2::new(away, 2.0), Vec2::new(0.0, 2.0)), on);
     }
 
     #[test]

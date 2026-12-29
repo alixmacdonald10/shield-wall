@@ -10,7 +10,7 @@ use crate::{
     route::{is_shortcut, plan, travel_time},
     settings::{Settings, TerrainSettings},
     soldier::Soldier,
-    wall::{InWall, Post, Wall, close_ranks, hold_places, return_to_posts, trade_places},
+    wall::{InWall, Post, Wall, close_ranks, hold_places, on_place, return_to_posts, trade_places},
 };
 
 /// A soldier this close to a corner goes on to the next point, when it can see it.
@@ -261,14 +261,17 @@ fn march_step(
         .map(|(_, member, _)| member.is_some())
         .collect();
     push_apart(&mut positions, &walking, &in_wall, &settings.map);
-    // At their place in a wall, or beside it, a soldier is locked in by the shields.
+    // A soldier who stands at their place in a wall is locked in by the shields. One on their way
+    // is not: walkers who close round a giant would throw it from one to the next.
     let locked: Vec<bool> = soldiers
         .iter()
         .zip(&positions)
-        .map(|((_, member, _), position)| {
-            member
-                .and_then(|member| walls.get(member.wall).ok()?.places.get(member.place))
-                .is_some_and(|place| position.distance(place.position) < 2.0 * BODY_RADIUS)
+        .zip(&walking)
+        .map(|(((_, member, _), &position), &walking)| {
+            !walking
+                && member
+                    .and_then(|member| walls.get(member.wall).ok()?.places.get(member.place))
+                    .is_some_and(|place| on_place(position, place.position))
         })
         .collect();
     let mut big: Vec<Vec2> = giants.iter().map(|giant| giant.position).collect();
@@ -726,11 +729,13 @@ mod tests {
 
     // Shields lock a wall. A giant that is pressed into it gives all the way.
     #[rstest]
-    #[case::on_their_place(0.0, true)]
-    #[case::beside_it(0.5, true)]
-    #[case::away_from_it(0.7, false)]
-    fn a_giant_cannot_push_a_soldier_who_is_at_their_place_in_a_wall(
+    #[case::on_their_place(0.0, false, true)]
+    #[case::beside_it(0.5, false, true)]
+    #[case::away_from_it(0.7, false, false)]
+    #[case::walking_to_it(0.5, true, false)]
+    fn a_giant_cannot_push_a_soldier_who_stands_at_their_place_in_a_wall(
         #[case] away: f32,
+        #[case] walks: bool,
         #[case] locked: bool,
     ) {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
@@ -752,13 +757,20 @@ mod tests {
             .id();
         let at = place.position + Vec2::X * away;
         let member = InWall::new(wall, 0, true);
-        let id = app.world_mut().spawn((Soldier::at(at), member)).id();
-        let giant = app.world_mut().spawn(Giant::at(at - Vec2::Y * 0.5)).id();
+        let mut soldier = Soldier::at(at);
+        if walks {
+            soldier.route.push_back(place.position);
+        }
+        let id = app.world_mut().spawn((soldier, member)).id();
+        let from = at - Vec2::Y * 0.5;
+        let giant = app.world_mut().spawn(Giant::at(from)).id();
 
         app.update();
 
         let soldier = app.world().get::<Soldier>(id).unwrap().position;
         let giant = app.world().get::<Giant>(giant).unwrap().position;
+        // The overlap is 0.3. A locked soldier gives none of it, and any other nine tenths.
+        assert_eq!(giant.distance(from) > 0.2, locked, "{giant}");
         assert_eq!(soldier == at, locked, "{soldier}");
         // The push is turned a little, so one pass leaves a sliver of the overlap.
         assert!(giant.distance(soldier) > BODY_RADIUS + GIANT_RADIUS - 0.03);

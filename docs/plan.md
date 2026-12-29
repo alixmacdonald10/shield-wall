@@ -49,7 +49,7 @@ The demo works if:
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers, on their place, can reach it, unless the giant is behind the wall. Walls that attack the same giant stand side by side in one line, in the order that they stood, so a wall behind another comes up beside it.
 - A wall without an order holds its ground. It does not turn, step up or chase. Those beside a giant stab it.
-- Shields lock a wall: a giant cannot push a soldier who is at their place in one. Your own soldiers can still push past. A soldier who is away from their place, as in a wall on the march, is not locked.
+- Shields lock a wall: a giant cannot push a soldier who stands at their place in one. Your own soldiers can still push past. A soldier who is away from their place, as in a wall on the march, is not locked.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
 - From the front, a wall takes less damage. Rows behind add to this.
 - A wall of two ranks or more is braced: a swing knocks no one in it back. A wall of one rank is not.

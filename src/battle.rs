@@ -295,7 +295,6 @@ mod tests {
     #[test]
     fn a_wall_does_not_turn_its_back_on_a_giant_that_comes_to_meet_it() {
         let mut app = battle();
-        let ids = soldiers(&mut app);
         app.world_mut()
             .run_system_once(
                 move |mut commands: Commands,
@@ -329,9 +328,9 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(ids.len() > 1);
 
         // Long enough for the two to meet and to fight.
+        let mut followed = 0;
         for step in 0..150 {
             app.update();
             let facings: Vec<Vec2> = app
@@ -340,9 +339,52 @@ mod tests {
                 .iter(app.world())
                 .map(|wall| wall.front.facing())
                 .collect();
+            followed += usize::from(!facings.is_empty());
             for facing in facings {
                 assert!(facing.y < 0.0, "step {step}: {facing}");
             }
+        }
+        // It is the following wall that is watched, so there must be one.
+        assert!(followed > 90, "{followed}");
+    }
+
+    // Soldiers on their way are not locked, so a wall that closes round a giant does not throw it.
+    #[test]
+    fn a_wall_drawn_over_a_giant_does_not_throw_it_about() {
+        let mut app = battle();
+        // One frame for each step of the soldiers.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let ids = giants(&mut app);
+        for &id in &ids[1..] {
+            app.world_mut().despawn(id);
+        }
+        let mut last = Vec2::new(0.0, 6.0);
+        app.world_mut().get_mut::<Giant>(ids[0]).unwrap().position = last;
+        app.world_mut()
+            .run_system_once(
+                |mut commands: Commands,
+                 settings: Res<Settings>,
+                 standing: StandingWalls,
+                 mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    let (from, to) = (Vec2::new(-1.5, 6.0), Vec2::new(1.5, 6.0));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+
+        for step in 0..600 {
+            app.update();
+            let Some(giant) = app.world().get::<Giant>(ids[0]) else {
+                break;
+            };
+            let moved = giant.position.distance(last);
+            last = giant.position;
+            assert!(moved < 0.2, "step {step}: {moved}");
         }
     }
 
