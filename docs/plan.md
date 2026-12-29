@@ -51,6 +51,7 @@ The demo works if:
 - A wall without an order holds its ground. It does not turn, step up or chase. Those beside a giant stab it.
 - A soldier is in the ranks of their wall when they have joined it and have a comrade beside them, in front or behind, where their places put them. This holds while the wall stands and while it marches. One on the way to join, out of step or alone is not in the ranks.
 - Shields lock the ranks: a giant cannot push them. A wall on the march shoves a giant along. Your own soldiers can still push past.
+- Shields do not throw a giant. One with deep water or the map edge behind it stops the soldiers who walk into it. One that is already well inside the ranks when they close pushes them aside.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
 - From the front, a soldier in the ranks takes much less damage. Each soldier more in their column cuts it again. The front is within 60 degrees of the way the wall faces, as seen from the soldier.
 - A column of two or more is braced: a swing knocks no one in it back, from any side. A soldier with no one in front or behind is not braced, even in a wall that is deep elsewhere.

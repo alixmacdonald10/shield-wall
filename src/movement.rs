@@ -38,6 +38,9 @@ const FIRST_WALKER_SHARE: f32 = 0.5;
 const SHOVING_SHARE: f32 = 0.6;
 /// The part of an overlap that a giant gives way. The soldier, far lighter, gives the rest.
 const GIANT_GIVES: f32 = 0.1;
+/// The deepest overlap that shields hold against. A giant that is deeper in was there before the
+/// ranks closed, and to put it out in one go would throw it.
+const HELD_OVERLAP: f32 = BODY_RADIUS / 2.0;
 
 /// What `march` moves of a soldier.
 type Marcher = (
@@ -157,8 +160,8 @@ pub fn push_apart(positions: &mut [Vec2], walking: &[bool], in_wall: &[bool], ma
 }
 
 /// Moves soldiers and giants out of each other, and giants apart. No one is pushed into deep water.
-/// `locked` tells, for each soldier, if shields hold them in their place, so that only the giant
-/// gives way.
+/// `locked` tells, for each soldier, if shields hold them in their place, so that the giant gives
+/// way, as far as it has room and is not deep inside.
 pub fn push_off_giants(soldiers: &mut [Vec2], locked: &[bool], giants: &mut [Vec2], map: &TileMap) {
     let twist = Vec2::from_angle(PUSH_TWIST);
     let push = |from: Vec2, to: Vec2, wide: f32| {
@@ -175,9 +178,13 @@ pub fn push_off_giants(soldiers: &mut [Vec2], locked: &[bool], giants: &mut [Vec
         }
         for (soldier, &locked) in soldiers.iter_mut().zip(locked) {
             if let Some(apart) = push(giants[giant], *soldier, BODY_RADIUS + GIANT_RADIUS) {
-                let gives = if locked { 1.0 } else { GIANT_GIVES };
-                *soldier = slide(map, *soldier, *soldier + apart * (1.0 - gives));
-                giants[giant] = slide(map, giants[giant], giants[giant] - apart * gives);
+                let held = locked && apart.length() < HELD_OVERLAP;
+                let gives = if held { 1.0 } else { GIANT_GIVES };
+                let wanted = giants[giant] - apart * gives;
+                giants[giant] = slide(map, giants[giant], wanted);
+                // What the giant has no room for, the soldier gives.
+                let rest = apart * (1.0 - gives) + (giants[giant] - wanted);
+                *soldier = slide(map, *soldier, *soldier + rest);
             }
         }
     }
@@ -265,6 +272,12 @@ fn march_step(
             settings.giants.speed,
             seconds,
         );
+        // After the walk, which skips a point that the route starts with just behind the giant.
+        if let Some(&next) = giant.route.front() {
+            giant.facing = (next - giant.position)
+                .try_normalize()
+                .unwrap_or(giant.facing);
+        }
     }
     let mut positions: Vec<Vec2> = soldiers
         .iter()
@@ -279,8 +292,7 @@ fn march_step(
         .map(|(_, member, ..)| member.is_some())
         .collect();
     push_apart(&mut positions, &walking, &in_wall, &settings.map);
-    // Shields lock those who stand in the ranks, on the spot or on the march. One on their way to
-    // join is not locked: walkers who close round a giant would throw it from one to the next.
+    // Shields lock those who stand in the ranks, on the spot or on the march.
     let ranks = soldiers
         .iter()
         .zip(&positions)
@@ -786,20 +798,75 @@ mod tests {
             app.world_mut().spawn((soldier, member)).id()
         });
         let at = places[0].position + Vec2::new(-out, march);
-        let from = at - Vec2::Y * 0.5;
+        // A tenth of a tile into the soldier.
+        let from = at - Vec2::Y * 0.7;
         let giant = app.world_mut().spawn(Giant::at(from)).id();
 
         app.update();
 
         let soldier = app.world().get::<Soldier>(id).unwrap().position;
         let giant = app.world().get::<Giant>(giant).unwrap().position;
-        // The overlap is 0.3. A locked soldier gives none of it, and any other nine tenths.
-        assert_eq!(giant.distance(from) > 0.2, locked, "{giant}");
+        // A locked soldier gives none of the overlap, and any other nine tenths.
+        assert_eq!(giant.distance(from) > 0.05, locked, "{giant}");
         if !walks {
             assert_eq!(soldier == at, locked, "{soldier}");
         }
         // The push is turned a little, so one pass leaves a sliver of the overlap.
         assert!(giant.distance(soldier) > BODY_RADIUS + GIANT_RADIUS - 0.03);
+    }
+
+    #[test]
+    fn a_locked_soldier_gives_what_a_giant_has_no_room_for() {
+        // Water from x = 0 to the right, so the giant has none behind it.
+        let shore = map(&"...~~\n".repeat(5));
+        let start = Vec2::new(0.19, 0.0);
+        let mut soldiers = [start - Vec2::X * 0.7];
+        let mut giants = [start];
+
+        push_off_giants(&mut soldiers, &[true], &mut giants, &shore);
+
+        let apart = soldiers[0].distance(giants[0]);
+        assert!(apart > BODY_RADIUS + GIANT_RADIUS - 0.02, "{apart}");
+        assert!(shore.standable(giants[0]), "{}", giants[0]);
+    }
+
+    // A giant that is well inside the ranks was there before they closed. To put it out in one go
+    // would throw it.
+    #[rstest]
+    #[case::shallow(0.14, true)]
+    #[case::deep(0.16, false)]
+    fn shields_hold_only_a_giant_that_is_not_deep_inside(#[case] overlap: f32, #[case] held: bool) {
+        let start = Vec2::new(BODY_RADIUS + GIANT_RADIUS - overlap, 0.0);
+        let mut soldiers = [Vec2::ZERO];
+        let mut giants = [start];
+
+        push_off_giants(&mut soldiers, &[true], &mut giants, &open_ground());
+
+        let moved = giants[0].distance(start);
+        assert_eq!(moved > overlap * 0.9, held, "{moved}");
+        assert_eq!(soldiers[0] == Vec2::ZERO, held, "{}", soldiers[0]);
+        let apart = soldiers[0].distance(giants[0]);
+        assert!(apart > BODY_RADIUS + GIANT_RADIUS - 0.02, "{apart}");
+    }
+
+    // A new route often starts with a point that is just behind, which the giant then skips.
+    #[rstest]
+    #[case::straight_on(&[Vec2::new(3.0, 0.0)])]
+    #[case::past_a_point_behind_it(&[Vec2::new(-0.2, 0.0), Vec2::new(3.0, 0.0)])]
+    fn a_giant_faces_the_way_that_it_walks(#[case] route: &[Vec2]) {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.warband.soldiers = 1;
+        settings.map = open_ground();
+        let mut app = app(settings);
+        app.update();
+        let mut giant = Giant::at(Vec2::ZERO);
+        giant.route = route.iter().copied().collect();
+        let id = app.world_mut().spawn(giant).id();
+
+        app.update();
+
+        let facing = app.world().get::<Giant>(id).unwrap().facing;
+        assert!(facing.abs_diff_eq(Vec2::X, 1e-3), "{facing}");
     }
 
     #[test]

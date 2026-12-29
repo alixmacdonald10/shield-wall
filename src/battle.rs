@@ -486,15 +486,21 @@ mod tests {
             .unwrap();
     }
 
-    /// The 30 soldiers as a wall in front of the warband, on open ground without giants. A line
-    /// `width` tiles wide gives the depth.
-    fn wall_on_open_ground(width: f32) -> App {
+    /// The warband on open ground without giants.
+    fn open_ground_battle() -> App {
         let mut app = battle();
         let rows = format!("{}\n", ".".repeat(40)).repeat(30);
         app.world_mut().resource_mut::<Settings>().map = TileMap::parse(&rows).unwrap();
         for giant in giants(&mut app) {
             app.world_mut().despawn(giant);
         }
+        app
+    }
+
+    /// The 30 soldiers as a wall in front of the warband, on open ground. A line `width` tiles
+    /// wide gives the depth.
+    fn wall_on_open_ground(width: f32) -> App {
+        let mut app = open_ground_battle();
         order_line(&mut app, width, 6.0);
         run(&mut app, 20);
         app
@@ -611,6 +617,68 @@ mod tests {
             .count();
         assert!(hurt >= 3, "{hurt}");
         assert!(app.world().get_entity(giant).is_ok());
+    }
+
+    /// The furthest that the giant moves in one step of movement, and how near a soldier comes to
+    /// the middle of it.
+    fn shoved(app: &mut App, giant: Entity) -> (f32, f32) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let mut last = app.world().get::<Giant>(giant).unwrap().position;
+        let (mut furthest, mut nearest) = (0.0_f32, f32::MAX);
+        for _ in 0..600 {
+            app.update();
+            let now = app.world().get::<Giant>(giant).unwrap().position;
+            furthest = furthest.max(now.distance(last));
+            last = now;
+            for soldier in app.world_mut().query::<&Soldier>().iter(app.world()) {
+                nearest = nearest.min(soldier.position.distance(now));
+            }
+        }
+        (furthest, nearest)
+    }
+
+    /// A giant that cannot hurt, and does not walk or swing.
+    fn statue(app: &mut App, position: Vec2) -> Entity {
+        let mut giant = Giant::at(position);
+        giant.act = Act::Resting { left: 1.0e9 };
+        app.world_mut().spawn((giant, Health::full(1.0e9))).id()
+    }
+
+    // The wall walks on to a giant that has the edge of the map behind it.
+    #[test]
+    fn a_wall_on_the_march_does_not_walk_into_a_giant_that_has_no_room() {
+        let mut app = wall_on_open_ground(6.0);
+        send(&mut app, Vec2::new(-0.5, -8.0));
+        run(&mut app, 20);
+        let giant = statue(&mut app, Vec2::new(0.33, -14.4));
+        send(&mut app, Vec2::new(-0.5, -14.4));
+
+        let (furthest, nearest) = shoved(&mut app, giant);
+
+        assert!(furthest < 0.1, "{furthest}");
+        assert!(nearest > 0.6, "{nearest}");
+    }
+
+    // Soldiers of an old wall keep their slow walk, and can fall into step on the way to a new one.
+    #[test]
+    fn a_new_line_drawn_over_a_giant_does_not_throw_it_about() {
+        let mut app = open_ground_battle();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        order_line(&mut app, 12.0, 2.0);
+        // Some three seconds: not all are in their places yet.
+        for _ in 0..200 {
+            app.update();
+        }
+        let giant = statue(&mut app, Vec2::new(1.0, 5.6));
+        order_line(&mut app, 6.0, 6.0);
+
+        let (furthest, _) = shoved(&mut app, giant);
+
+        assert!(furthest < 0.2, "{furthest}");
     }
 
     // The whole chain: a swing throws a soldier into the river, and they are gone.

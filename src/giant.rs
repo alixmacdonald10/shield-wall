@@ -63,6 +63,14 @@ impl Giant {
     }
 }
 
+/// What a swing reads and changes of a soldier.
+type Target = (
+    Entity,
+    &'static Soldier,
+    &'static mut Health,
+    Option<&'static InWall>,
+);
+
 /// What a giant does now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Act {
@@ -144,6 +152,42 @@ pub fn wake_giants(
     }
 }
 
+/// Hurts each soldier in the fan of a swing from `from`, towards `facing`. Shields take most of it
+/// from the front, and a soldier who is not braced is thrown back.
+fn land_swing(
+    commands: &mut Commands,
+    settings: &Settings,
+    walls: &Query<&Wall>,
+    soldiers: &mut Query<Target>,
+    from: Vec2,
+    facing: Vec2,
+) {
+    let numbers = &settings.giants;
+    let ranks = soldiers
+        .iter()
+        .map(|(_, soldier, _, in_wall)| (soldier.position, in_wall));
+    let covers = shields_of(ranks, walls, settings.wall.spacing);
+    for ((id, soldier, mut health, _), cover) in soldiers.iter_mut().zip(covers) {
+        if !in_swing(from, facing, soldier.position, numbers.reach) {
+            continue;
+        }
+        let through = cover
+            .filter(|cover| cover.face(soldier.position, from))
+            .map_or(1.0, |cover| settings.wall.let_through(cover.depth));
+        health.left -= numbers.damage * through;
+        let braced = cover.is_some_and(Shields::braced);
+        if health.left > 0.0 && !braced && numbers.knockback > 0.0 {
+            let away = (soldier.position - from).try_normalize().unwrap_or(facing);
+            commands.entity(id).insert(Knocked::thrown(
+                &settings.map,
+                soldier.position,
+                away,
+                numbers.knockback,
+            ));
+        }
+    }
+}
+
 /// Takes each awake giant one step on: walk to the nearest soldier, wind up, swing, rest.
 pub fn drive_giants(
     mut commands: Commands,
@@ -151,7 +195,7 @@ pub fn drive_giants(
     settings: Res<Settings>,
     walls: Query<&Wall>,
     mut giants: Query<&mut Giant>,
-    mut soldiers: Query<(Entity, &Soldier, &mut Health, Option<&InWall>)>,
+    mut soldiers: Query<Target>,
 ) {
     let numbers = &settings.giants;
     let seconds = time.delta_secs();
@@ -186,9 +230,6 @@ pub fn drive_giants(
                         look_in: look_in - seconds,
                     };
                 }
-                if let Some(&next) = giant.route.front() {
-                    giant.facing = (next - from).try_normalize().unwrap_or(giant.facing);
-                }
             }
             Act::WindingUp { left } if left > seconds => {
                 giant.act = Act::WindingUp {
@@ -196,31 +237,15 @@ pub fn drive_giants(
                 };
             }
             Act::WindingUp { .. } => {
-                let ranks = soldiers
-                    .iter()
-                    .map(|(_, soldier, _, in_wall)| (soldier.position, in_wall));
-                let covers = shields_of(ranks, &walls, settings.wall.spacing);
-                for ((id, soldier, mut health, _), cover) in soldiers.iter_mut().zip(covers) {
-                    if !in_swing(from, giant.facing, soldier.position, numbers.reach) {
-                        continue;
-                    }
-                    let through = cover
-                        .filter(|cover| cover.face(soldier.position, from))
-                        .map_or(1.0, |cover| settings.wall.let_through(cover.depth));
-                    health.left -= numbers.damage * through;
-                    let braced = cover.is_some_and(Shields::braced);
-                    if health.left > 0.0 && !braced && numbers.knockback > 0.0 {
-                        let away = (soldier.position - from)
-                            .try_normalize()
-                            .unwrap_or(giant.facing);
-                        commands.entity(id).insert(Knocked::thrown(
-                            &settings.map,
-                            soldier.position,
-                            away,
-                            numbers.knockback,
-                        ));
-                    }
-                }
+                let facing = giant.facing;
+                land_swing(
+                    &mut commands,
+                    &settings,
+                    &walls,
+                    &mut soldiers,
+                    from,
+                    facing,
+                );
                 giant.act = Act::Resting {
                     left: numbers.rest_seconds,
                 };
@@ -655,16 +680,11 @@ mod tests {
     }
 
     #[test]
-    fn a_giant_faces_the_way_that_it_walks_and_swings() {
+    fn a_giant_faces_the_one_that_it_swings_at() {
         let mut app = app(&open_ground());
         let id = giant(&mut app, Vec2::ZERO, WALKING);
-        let prey = soldier(&mut app, Vec2::new(5.0, 0.0));
+        let prey = soldier(&mut app, Vec2::new(-0.8, 0.0));
 
-        drive(&mut app, 0.1);
-        assert!(get(&app, id).facing.abs_diff_eq(Vec2::X, 1e-5));
-
-        // Close enough to swing at, on the other side.
-        app.world_mut().get_mut::<Soldier>(prey).unwrap().position = Vec2::new(-0.8, 0.0);
         drive(&mut app, 0.1);
         assert!(get(&app, id).facing.abs_diff_eq(Vec2::NEG_X, 1e-5));
 

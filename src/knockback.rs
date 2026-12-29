@@ -77,7 +77,7 @@ pub fn land(mut commands: Commands, knocked: Query<(Entity, &Knocked)>) {
                 at: knocked.to,
                 age: 0.0,
             });
-            info!("a soldier drowns");
+            info!(?soldier, at = ?knocked.to, "a soldier drowns");
         } else {
             commands.entity(soldier).remove::<Knocked>();
         }
