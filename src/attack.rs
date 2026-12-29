@@ -21,6 +21,8 @@ const FRONT_GAP: f32 = BODY_RADIUS + GIANT_RADIUS;
 const NEAR_ENOUGH: f32 = 0.25;
 /// A following wall faces its giant from the last point of the route that is further off than this.
 const APPROACH_DISTANCE: f32 = 1.0;
+/// The cosine of the largest turn that a following wall leaves as it is: about 10 degrees.
+const SAME_FACING: f32 = 0.985;
 
 /// A loose soldier who was told to attack this giant. They go after it until one of the two is dead.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +95,7 @@ pub fn pursue(
 
 /// Turns the following walls to their giant and takes their fronts up to it. The walls on one giant
 /// stand side by side in one line. A wall stands still while one of its soldiers, on their place, can
-/// reach the giant. It keeps its shape where its ground has no room.
+/// reach a giant that is not behind the wall. It keeps its shape where its ground has no room.
 // TODO: a wall is disciplined and keeps its ranks. When soldiers have morale or fear, let low
 // morale or high fear break up a wall.
 pub fn follow(
@@ -101,7 +103,7 @@ pub fn follow(
     settings: Res<Settings>,
     standing: StandingWalls,
     giants: Query<&Giant>,
-    walls: Query<(Entity, &Wall, &Following)>,
+    walls: Query<(Entity, &Wall, Ref<Following>)>,
     mut members: Query<(Entity, &mut Soldier, &InWall)>,
 ) {
     let mut targets: Vec<Entity> = walls.iter().map(|(.., order)| order.0).collect();
@@ -117,28 +119,41 @@ pub fn follow(
             }
             continue;
         };
+        let is_new = group.clone().any(|(.., order)| order.is_changed());
         let group: Vec<(Entity, &Wall, bool)> = group
             .map(|(id, wall, _)| {
                 let fights = members.iter().any(|(_, soldier, member)| {
-                    // A wall that marches past has soldiers in reach who are not on their places.
+                    let to_giant = giant.position - soldier.position;
                     member.wall == id
                         && in_reach(soldier.position, giant.position)
-                        && soldier
-                            .position
-                            .distance(wall.places[member.place].position)
+                        // A wall that marches past has soldiers in reach who are not on their places.
+                        && soldier.position.distance(wall.places[member.place].position)
                             < 2.0 * BODY_RADIUS
+                        // A wall turns round to a giant at its back.
+                        && to_giant.dot(wall.front.facing()) >= -BODY_RADIUS
                 });
                 (id, wall, fights)
             })
             .collect();
-        let moving: Vec<(Entity, &Wall, Front)> = line_up(&settings, group, giant.position)
-            .into_iter()
-            .filter(|(_, wall, front, fights)| {
-                let stays = *fights || front.middle().distance(wall.front.middle()) < NEAR_ENOUGH;
-                !stays
-            })
-            .map(|(id, wall, front, _)| (id, wall, front))
-            .collect();
+        // A new order starts from where the soldiers are. A front is where a wall goes to, which
+        // can be on the other side of the giant.
+        let soldiers = is_new.then(|| {
+            let of_group = members
+                .iter()
+                .filter(|(.., member)| group.iter().any(|&(id, ..)| id == member.wall));
+            middle_soldier(of_group.map(|(_, soldier, _)| soldier.position).collect())
+        });
+        let moving: Vec<(Entity, &Wall, Front)> =
+            line_up(&settings, group, soldiers.flatten(), giant.position)
+                .into_iter()
+                .filter(|(_, wall, front, fights)| {
+                    // Near its new place is not enough: a wall that must turn round can be near it.
+                    let there = front.middle().distance(wall.front.middle()) < NEAR_ENOUGH
+                        && front.facing().dot(wall.front.facing()) > SAME_FACING;
+                    !*fights && !there
+                })
+                .map(|(id, wall, front, _)| (id, wall, front))
+                .collect();
         let ids: Vec<Entity> = members
             .iter()
             .filter(|(.., member)| moving.iter().any(|&(id, ..)| id == member.wall))
@@ -206,28 +221,56 @@ fn lay_out(
         .collect()
 }
 
+/// The soldier who is nearest to the middle of all of them. A route can start where they stand,
+/// which the middle itself, maybe over water, cannot promise.
+fn middle_soldier(soldiers: Vec<Vec2>) -> Option<Vec2> {
+    let count = u16::try_from(soldiers.len()).map_or(f32::MAX, f32::from);
+    let middle = soldiers.iter().sum::<Vec2>() / count;
+    soldiers.into_iter().min_by(|a, b| {
+        a.distance_squared(middle)
+            .total_cmp(&b.distance_squared(middle))
+    })
+}
+
+/// True when the middle of the front is against the giant, and faces it.
+fn is_against(front: &Front, giant: Vec2) -> bool {
+    let gap = giant - front.middle();
+    gap.length() <= FRONT_GAP + NEAR_ENOUGH && gap.dot(front.facing()) > 0.0
+}
+
 /// Where each wall on one giant goes: side by side in one line, in the order that they stand now.
-/// A wall that fights keeps its place, and the line goes where it stands. The `bool` is "fights".
+/// The line goes beside a wall that fights, or else beside one that is already against the giant.
+/// `from` is where the walls start to the giant, when that is not their fronts. The `bool` is
+/// "fights".
 fn line_up<'a>(
     settings: &Settings,
     mut walls: Vec<(Entity, &'a Wall, bool)>,
+    from: Option<Vec2>,
     giant: Vec2,
 ) -> Vec<(Entity, &'a Wall, Front, bool)> {
-    let fronts: Vec<Front> = walls.iter().map(|(_, wall, _)| wall.front).collect();
-    let fighter = walls.iter().find(|(.., fights)| *fights);
-    let facing = if let Some((_, wall, _)) = fighter {
+    let anchor = walls
+        .iter()
+        .find(|(.., fights)| *fights)
+        .or_else(|| {
+            walls
+                .iter()
+                .find(|(_, wall, _)| is_against(&wall.front, giant))
+        })
+        .map(|&(id, wall, _)| (id, wall));
+    let facing = if let Some((_, wall)) = anchor {
         Some(wall.front.facing())
     } else {
         // The walls face the way that they walk in. That is the side with dry ground, when the giant
         // stands on a river bank. The last steps of a route can point anywhere, so they do not count.
-        let centre = Front::centre_of(&fronts);
-        let from = plan(&settings.map, &settings.terrain, centre, giant)
-            .and_then(|route| {
-                let far = |point: &&Vec2| point.distance(giant) > APPROACH_DISTANCE;
-                route.iter().rev().find(far).copied()
-            })
-            .unwrap_or(centre);
-        (giant - from).try_normalize()
+        let from = from.unwrap_or_else(|| {
+            let fronts: Vec<Front> = walls.iter().map(|(_, wall, _)| wall.front).collect();
+            Front::centre_of(&fronts)
+        });
+        let corner = plan(&settings.map, &settings.terrain, from, giant).and_then(|route| {
+            let far = |point: &&Vec2| point.distance(giant) > APPROACH_DISTANCE;
+            route.iter().rev().find(far).copied()
+        });
+        (giant - corner.unwrap_or(from)).try_normalize()
     };
     let Some(facing) = facing else {
         return Vec::new();
@@ -244,14 +287,14 @@ fn line_up<'a>(
     let centre = walls
         .iter()
         .zip(&line)
-        .find(|((.., fights), _)| *fights)
-        .map_or(giant - facing * FRONT_GAP, |((_, wall, _), front)| {
-            wall.front.middle() - front.middle()
+        .find(|((id, ..), _)| anchor.is_some_and(|(anchor, _)| anchor == *id))
+        .map_or(giant - facing * FRONT_GAP, |((_, wall, _), slot)| {
+            wall.front.middle() - slot.middle()
         });
     walls
         .into_iter()
         .zip(line)
-        .map(|((id, wall, fights), front)| (id, wall, front.moved_by(centre), fights))
+        .map(|((id, wall, fights), slot)| (id, wall, slot.moved_by(centre), fights))
         .collect()
 }
 
@@ -599,6 +642,102 @@ mod tests {
         assert!(middle.distance(at) <= SOLDIER_REACH, "{middle} {at}");
     }
 
+    // The march ends beyond the giant, far off or only just, so the soldiers and the end of their
+    // march are on two different sides of it.
+    #[rstest]
+    #[case::far_beyond(9.0)]
+    #[case::just_beyond(1.0)]
+    fn a_wall_on_the_march_attacks_from_the_side_that_it_is_on(#[case] beyond: f32) {
+        let mut app = app();
+        let ids: [Entity; 5] = soldiers(&mut app, 8.0);
+        let wall = draw(&mut app, &ids, 6.0);
+        send(&mut app, &ids, Vec2::new(-0.7, -6.0));
+        run(&mut app, 1);
+        let at = Vec2::new(-0.7, -6.0 + beyond);
+        let target = giant(&mut app, at);
+
+        attack(&mut app, &ids, target);
+        run(&mut app, 20);
+
+        let (middle, facing) = front(&app, wall);
+        assert!(middle.y > at.y, "{middle}");
+        assert!(facing.abs_diff_eq(Vec2::NEG_Y, 0.1), "{facing}");
+    }
+
+    // Behind the wall, and so near that the turned wall stands where it stood before.
+    #[rstest]
+    #[case::nearest_to_the_middle(&[0.0, 10.0, 4.0], Some(4.0))]
+    #[case::one(&[3.0], Some(3.0))]
+    #[case::no_one(&[], None)]
+    fn a_route_starts_at_the_soldier_in_the_middle(
+        #[case] soldiers: &[f32],
+        #[case] middle: Option<f32>,
+    ) {
+        let soldiers = soldiers.iter().map(|&x| Vec2::new(x, 0.0)).collect();
+
+        assert_eq!(middle_soldier(soldiers), middle.map(|x| Vec2::new(x, 0.0)));
+    }
+
+    #[test]
+    fn a_wall_with_its_giant_at_its_back_turns_round() {
+        let mut app = app();
+        let ids: [Entity; 5] = soldiers(&mut app, 8.0);
+        let wall = draw(&mut app, &ids, 6.0);
+        let target = giant(&mut app, Vec2::new(-0.7, 6.95));
+
+        attack(&mut app, &ids, target);
+        run(&mut app, 10);
+
+        let (_, facing) = front(&app, wall);
+        assert!(facing.abs_diff_eq(Vec2::Y, 0.1), "{facing}");
+    }
+
+    #[test]
+    fn a_wall_beside_one_at_the_giant_stays_when_those_fighters_are_pushed_about() {
+        let mut app = app();
+        let first: [Entity; 5] = soldiers(&mut app, 8.0);
+        let second: [Entity; 5] = soldiers(&mut app, 12.0);
+        draw(&mut app, &first, 6.0);
+        let joins = draw_line(&mut app, &second, [6.0, 11.0, 9.0, 11.0]);
+        // Against the middle of the first wall, which spans x from -2 to 0.6.
+        let target = giant(&mut app, Vec2::new(-0.7, 5.2));
+        let chosen: Vec<Entity> = first.into_iter().chain(second).collect();
+        attack(&mut app, &chosen, target);
+        run(&mut app, 20);
+        let stood = front(&app, joins);
+
+        for id in first {
+            app.world_mut().get_mut::<Soldier>(id).unwrap().position.y += 1.0;
+        }
+        app.update();
+
+        assert_eq!(front(&app, joins), stood);
+    }
+
+    #[test]
+    fn a_third_wall_takes_its_facing_and_its_place_from_the_same_fighter() {
+        let mut app = app();
+        let east: [Entity; 5] = soldiers(&mut app, 8.0);
+        let south: [Entity; 5] = soldiers(&mut app, 10.0);
+        let third: [Entity; 5] = soldiers(&mut app, 12.0);
+        // Both face the giant at (0, 0): one from the east and one from the south.
+        let first = draw_line(&mut app, &east, [0.9, 1.6, 0.9, -1.0]);
+        let second = draw_line(&mut app, &south, [-2.6, 0.9, 0.0, 0.9]);
+        let joins = draw_line(&mut app, &third, [-9.0, 11.0, -6.0, 11.0]);
+        let target = giant(&mut app, Vec2::ZERO);
+        let chosen: Vec<Entity> = east.into_iter().chain(south).chain(third).collect();
+
+        attack(&mut app, &chosen, target);
+        run(&mut app, 30);
+
+        let (middle, facing) = front(&app, joins);
+        let beside = [first, second].into_iter().any(|fighter| {
+            let (other, way) = front(&app, fighter);
+            facing.abs_diff_eq(way, 1e-3) && (middle - other).dot(way).abs() < 1e-3
+        });
+        assert!(beside, "{middle} {facing}");
+    }
+
     #[test]
     fn a_wall_that_touches_its_giant_holds_still() {
         let mut app = app();
@@ -779,7 +918,8 @@ mod tests {
         let first: [Entity; 5] = soldiers(&mut app, 8.0);
         let second: [Entity; 5] = soldiers(&mut app, 2.0);
         let left = draw_line(&mut app, &first, [-3.2, 6.0, -0.6, 6.0]);
-        let right = draw_line(&mut app, &second, [0.6, 4.6, 3.2, 4.6]);
+        // Drawn the other way, so it faces down the screen, at the giant.
+        let right = draw_line(&mut app, &second, [3.2, 4.6, 0.6, 4.6]);
         let target = giant(&mut app, Vec2::new(0.0, 5.3));
         let before = (front(&app, left), front(&app, right));
         let chosen: Vec<Entity> = first.into_iter().chain(second).collect();
