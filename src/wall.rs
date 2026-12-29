@@ -245,12 +245,25 @@ pub fn order_wall<'a>(
         .iter()
         .map(|(_, soldier, _)| soldier.position)
         .collect();
-    let spots = assign(
-        &positions,
-        places.iter().map(|place| place.position).collect(),
-    );
     let wall = commands.spawn_empty().id();
-    for ((id, soldier, old), spot) in soldiers.into_iter().zip(spots) {
+    let soldiers = soldiers
+        .into_iter()
+        .map(|(id, soldier, old)| (id, soldier, old.is_some_and(|old| old.formed)));
+    take_places(commands, settings, (wall, &places), &positions, soldiers);
+    commands.entity(wall).insert(Wall { front, places });
+}
+
+/// Gives each soldier the place of `wall` nearest to where `from` has them, and a route to it.
+/// A soldier who gets no place stops and leaves their wall. The `bool` is `InWall::formed`.
+fn take_places<'a>(
+    commands: &mut Commands,
+    settings: &Settings,
+    (wall, places): (Entity, &[Place]),
+    from: &[Vec2],
+    soldiers: impl IntoIterator<Item = (Entity, &'a mut Soldier, bool)>,
+) {
+    let spots = assign(from, places.iter().map(|place| place.position).collect());
+    for ((id, soldier, formed), spot) in soldiers.into_iter().zip(spots) {
         let way = spot.and_then(|spot| {
             let place = places.iter().position(|place| place.position == spot)?;
             let route = plan(&settings.map, &settings.terrain, soldier.position, spot)?;
@@ -258,19 +271,18 @@ pub fn order_wall<'a>(
         });
         if let Some((place, route)) = way {
             soldier.route = route;
-            let formed = old.is_some_and(|old| old.formed);
             commands.entity(id).insert(InWall::new(wall, place, formed));
         } else {
             soldier.route.clear();
             commands.entity(id).remove::<InWall>();
         }
     }
-    commands.entity(wall).insert(Wall { front, places });
 }
 
-/// Sends the chosen soldiers to `target`. A wall with all of its soldiers chosen moves as one block:
-/// the middle of its front goes there, and it keeps its shape and facing, or stays where it is. The
-/// other chosen soldiers leave their walls. They walk there, or behind the walls that move.
+/// Sends the chosen soldiers to `target`. A wall with all of its soldiers chosen moves as one: the
+/// middle of its front goes there, with the same width and facing. Where there is little room it
+/// squeezes in, with rows behind for the rest. The other chosen soldiers leave their walls. They walk
+/// there, or behind the walls that move.
 pub fn order_to_point<'a>(
     commands: &mut Commands,
     settings: &Settings,
@@ -302,17 +314,16 @@ pub fn order_to_point<'a>(
     let count = u16::try_from(whole.len()).map_or(f32::MAX, f32::from);
     let middles = whole.iter().map(|(_, wall)| wall.front.middle());
     let offset = target - middles.sum::<Vec2>() / count;
-    // The order of their places, which their new places keep: the front rank first.
-    for members in &mut groups {
-        members.sort_by_key(|(.., member)| member.place);
-    }
-    // All the walls go, or none, so that they keep their arrangement.
-    let moves: Option<Vec<Vec<Place>>> = whole
+    // Each wall is laid out as if drawn there. All of them go, or none, when one has no room for all.
+    let mut ground = held.clone();
+    let moves: Option<Vec<(Front, Vec<Place>)>> = whole
         .iter()
         .zip(&groups)
         .map(|(&(_, wall), members)| {
-            let taken = members.iter().map(|(.., member)| member.place);
-            moved_places(&settings.map, wall, taken, offset, &held)
+            let front = wall.front.moved_by(offset);
+            let places = front.places(&settings.map, members.len(), &ground);
+            ground.extend(places.iter().map(|place| place.position));
+            (places.len() == members.len()).then_some((front, places))
         })
         .collect();
 
@@ -322,23 +333,23 @@ pub fn order_to_point<'a>(
         let facing = wall.front.facing();
         let rear = moves
             .iter()
-            .flatten()
+            .flat_map(|(_, places)| places)
             .map(|place| place.position.dot(facing))
             .fold(f32::MAX, f32::min);
         (facing, rear)
     });
     if let Some(moves) = moves {
-        for ((&(id, wall), members), places) in whole.iter().zip(groups).zip(moves) {
-            for (new, (soldier_id, soldier, member)) in members.into_iter().enumerate() {
-                let to = places[new].position;
-                soldier.route = plan(&settings.map, &settings.terrain, soldier.position, to)
-                    .unwrap_or_default();
-                commands
-                    .entity(soldier_id)
-                    .insert(InWall::new(id, new, member.formed));
-            }
+        for ((&(id, wall), members), (front, places)) in whole.iter().zip(groups).zip(moves) {
+            // Where their own places would go. Each takes the new place nearest to that.
+            let from: Vec<Vec2> = members
+                .iter()
+                .map(|(.., member)| wall.places[member.place].position + offset)
+                .collect();
+            let members = members
+                .into_iter()
+                .map(|(id, soldier, member)| (id, soldier, member.formed));
+            take_places(commands, settings, (id, &places), &from, members);
             held.extend(places.iter().map(|place| place.position));
-            let front = wall.front.moved_by(offset);
             commands.entity(id).insert(Wall { front, places });
         }
     } else {
@@ -352,30 +363,6 @@ pub fn order_to_point<'a>(
                 .iter()
                 .all(|other| other.distance(spot) >= 2.0 * BODY_RADIUS)
     });
-}
-
-/// The places that the soldiers of `wall` have after it moves by `offset`, in the shape that it has
-/// now. `taken` are the places that they hold. `None` when one of them cannot be had there.
-fn moved_places(
-    map: &TileMap,
-    wall: &Wall,
-    taken: impl Iterator<Item = usize>,
-    offset: Vec2,
-    held: &[Vec2],
-) -> Option<Vec<Place>> {
-    taken
-        .map(|place| {
-            let place = wall.places[place];
-            let position = place.position + offset;
-            // As in `Front::places`, so that no soldier is across water from the front of their file.
-            let front = wall.front.front_of(map, place.file) + offset;
-            let free = held
-                .iter()
-                .all(|other| other.distance(position) >= 2.0 * BODY_RADIUS);
-            (free && map.standable(position) && map.dry_line(front, position))
-                .then_some(Place { position, ..place })
-        })
-        .collect()
 }
 
 /// Soldiers from behind take the empty places. A wall with no soldiers is removed.
@@ -1071,13 +1058,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::forward([-3.0, 6.0, 3.0, 6.0], Vec2::new(0.0, 4.0))]
-    #[case::sideways_and_back([-3.0, 6.0, 3.0, 6.0], Vec2::new(7.0, 9.0))]
-    #[case::out_of_the_crossing([-5.0, 0.5, 4.0, 0.5], Vec2::new(0.0, 7.0))]
-    #[case::to_the_far_bank([-3.0, 6.0, 3.0, 6.0], Vec2::new(-10.0, -5.0))]
-    fn a_whole_wall_moves_as_one_block(#[case] line: [f32; 4], #[case] target: Vec2) {
+    #[case::forward(Vec2::new(0.0, 4.0))]
+    #[case::sideways_and_back(Vec2::new(7.0, 9.0))]
+    fn a_whole_wall_moves_as_one_block(#[case] target: Vec2) {
         let mut app = battlefield();
-        let (ids, stands) = settled_wall(&mut app, line);
+        let (ids, stands) = settled_wall(&mut app, [-3.0, 6.0, 3.0, 6.0]);
         let offset = target - front_middle(&app, ids[0]);
 
         send(&mut app, &ids, target);
@@ -1087,7 +1072,70 @@ mod tests {
         assert_eq!(walls(&mut app), 1);
         assert_near(front_middle(&app, ids[0]), target);
         assert_eq!(walking(&mut app), 0);
+        for (&id, stood) in ids.iter().zip(&stands) {
+            let moved = position(&app, id);
+            assert!(
+                moved.distance(*stood + offset) < 0.3,
+                "{stood} went to {moved}"
+            );
+        }
+    }
+
+    // The walk over the crossing is long, so soldiers can trade places on the way.
+    #[test]
+    fn a_whole_wall_moves_to_the_far_bank() {
+        let mut app = battlefield();
+        let (ids, stands) = settled_wall(&mut app, [-3.0, 6.0, 3.0, 6.0]);
+        let target = Vec2::new(-10.0, -5.0);
+        let offset = target - front_middle(&app, ids[0]);
+
+        send(&mut app, &ids, target);
+        run(&mut app, 60);
+
+        assert_near(front_middle(&app, ids[0]), target);
+        assert_eq!(walking(&mut app), 0);
         assert_moved_as_one(&app, &ids, &stands, offset);
+    }
+
+    /// The number of ranks of the wall that this soldier is in.
+    fn ranks(app: &App, id: Entity) -> u16 {
+        let wall = in_wall(app, id).unwrap().wall;
+        let places = &app.world().get::<Wall>(wall).unwrap().places;
+        1 + places.iter().map(|place| place.rank).max().unwrap()
+    }
+
+    // A wall of 30 that stands 3 ranks deep in the open.
+    #[rstest]
+    #[case::across_the_crossing(Vec2::new(0.0, 0.5))]
+    #[case::beside_the_crossing(Vec2::new(-5.0, 0.5))]
+    #[case::mostly_in_the_water(Vec2::new(-6.0, -0.5))]
+    fn a_wall_squeezes_in_and_the_rest_go_in_rows_behind(#[case] target: Vec2) {
+        let mut app = battlefield();
+        let (ids, _) = settled_wall(&mut app, [-4.0, 6.0, 4.0, 6.0]);
+
+        send(&mut app, &ids, target);
+        run(&mut app, 60);
+
+        assert_eq!(members(&mut app), 30);
+        assert_near(front_middle(&app, ids[0]), target);
+        assert!(ranks(&app, ids[0]) > 3);
+        assert_eq!(walking(&mut app), 0);
+        assert_eq!(out_of_place(&mut app).len(), 0);
+    }
+
+    #[test]
+    fn a_squeezed_wall_spreads_out_again_in_the_open() {
+        let mut app = battlefield();
+        let (ids, _) = settled_wall(&mut app, [-4.0, 6.0, 4.0, 6.0]);
+        send(&mut app, &ids, Vec2::new(0.0, 0.5));
+        run(&mut app, 60);
+
+        send(&mut app, &ids, Vec2::new(0.0, 8.0));
+        run(&mut app, 60);
+
+        assert_eq!(ranks(&app, ids[0]), 3);
+        assert_eq!(walking(&mut app), 0);
+        assert_eq!(out_of_place(&mut app).len(), 0);
     }
 
     #[test]
@@ -1162,17 +1210,13 @@ mod tests {
         assert_near(between, Vec2::new(1.0, 9.0));
     }
 
-    #[rstest]
-    #[case::in_deep_water(Vec2::new(-12.0, -0.5))]
-    #[case::across_the_crossing(Vec2::new(0.0, 0.5))]
-    #[case::beside_the_crossing(Vec2::new(-5.0, 0.5))]
-    #[case::mostly_in_the_water(Vec2::new(-6.0, -0.5))]
-    fn a_wall_that_cannot_keep_its_shape_stays_where_it_is(#[case] target: Vec2) {
+    #[test]
+    fn a_wall_sent_into_deep_water_stays_where_it_is() {
         let mut app = battlefield();
         let (ids, stands) = settled_wall(&mut app, [-4.0, 6.0, 4.0, 6.0]);
         let middle = front_middle(&app, ids[0]);
 
-        send(&mut app, &ids, target);
+        send(&mut app, &ids, Vec2::new(-12.0, -0.5));
         run(&mut app, 10);
 
         assert_eq!(members(&mut app), 30);
@@ -1181,11 +1225,9 @@ mod tests {
         assert_eq!(now, stands);
     }
 
-    // One row of water across the map, from y = 0 to 1, and ranks 2 tiles apart.
-    #[rstest]
-    #[case::water_between_the_ranks(Vec2::new(0.0, -0.6))]
-    #[case::a_body_over_the_edge(Vec2::new(0.0, 1.15))]
-    fn a_wall_does_not_move_where_water_breaks_its_shape(#[case] target: Vec2) {
+    #[test]
+    fn a_wall_with_no_room_behind_for_everyone_stays_where_it_is() {
+        // One row of water across the map, from y = 0 to 1, and ranks 2 tiles apart.
         let map = TileMap::parse(&format!(
             "{}~~~~~~~~~~\n{}",
             "..........\n".repeat(5),
@@ -1198,37 +1240,41 @@ mod tests {
         draw(&mut app, Vec2::new(-1.0, 2.0), Vec2::new(1.0, 2.0));
         let before = front_middle(&app, ids[0]);
 
-        send(&mut app, &ids, target);
+        // There is room for the front rank, but the water is behind it.
+        send(&mut app, &ids, Vec2::new(0.0, -0.6));
 
+        assert_eq!(members(&mut app), 4);
         assert_eq!(front_middle(&app, ids[0]), before);
     }
 
     #[test]
-    fn a_wall_that_has_not_closed_ranks_moves_the_places_its_soldiers_hold() {
-        let mut app = app(open_ground());
-        let wall = two_deep(&mut app);
-        let id = join(&mut app, Vec2::Y, wall, 1);
-
-        send(&mut app, &[id], Vec2::new(2.0, 0.0));
-
-        let member = in_wall(&app, id).unwrap();
-        let places = &app.world().get::<Wall>(wall).unwrap().places;
-        assert_near(places[member.place].position, Vec2::new(2.0, 1.0));
-    }
-
-    #[test]
-    fn a_wall_is_not_moved_onto_another() {
+    fn a_wall_moved_onto_another_squeezes_in_around_it() {
         let mut app = battlefield();
         let ids = soldier_ids(&mut app);
         draw_some(&mut app, &ids[..15], [-6.0, 6.0, -2.0, 6.0]);
         draw_some(&mut app, &ids[15..], [2.0, 6.0, 6.0, 6.0]);
         run(&mut app, 30);
-        let before = front_middle(&app, ids[0]);
         let onto = front_middle(&app, ids[15]);
 
         send(&mut app, &ids[..15], onto);
+        run(&mut app, 60);
 
-        assert_eq!(front_middle(&app, ids[0]), before);
+        assert_near(front_middle(&app, ids[0]), onto);
+        assert_eq!(members(&mut app), 30);
+        assert_eq!(walking(&mut app), 0);
+        let place = |app: &App, id: Entity| {
+            let member = in_wall(app, id).unwrap();
+            app.world().get::<Wall>(member.wall).unwrap().places[member.place].position
+        };
+        // The wall that stood there can be left ragged by those who walk past it.
+        for &id in &ids[..15] {
+            let mine = place(&app, id);
+            assert!(position(&app, id).distance(mine) <= HOLD_SLACK);
+            assert!(mine.y > onto.y - 0.1, "{mine} is in front of the click");
+            for &other in &ids[15..] {
+                assert!(mine.distance(place(&app, other)) >= 0.6, "{mine}");
+            }
+        }
     }
 
     // Water below y = 2. The wall that stands lower has no room to go down by 2.
@@ -1356,12 +1402,44 @@ mod tests {
         run(&mut app, 20);
         let stands = front_middle(&app, ids[0]);
 
-        // Too near the water for the front rank, and near enough for the loose to reach the wall.
-        send(&mut app, &ids, Vec2::new(0.0, -1.8));
+        // In the water. The loose go to the nearest ground, near enough to reach the wall.
+        send(&mut app, &ids, Vec2::new(0.0, -2.5));
         run(&mut app, 20);
 
         assert_eq!(front_middle(&app, ids[0]), stands);
         assert_walls_left_alone(&mut app, &ids[3..]);
+    }
+
+    #[test]
+    fn walls_that_move_together_do_not_take_the_same_ground() {
+        // One pond, under an end of where the front wall goes.
+        let map = TileMap::parse(&format!(
+            "{}{}{}",
+            "..........\n".repeat(2),
+            "..~.......\n",
+            "..........\n".repeat(7)
+        ))
+        .unwrap();
+        let mut app = app(map);
+        let ids = spawn_soldiers(&mut app, [0.0; 8].map(|x| Vec2::new(x, 3.0)));
+        draw_some(&mut app, &ids[..4], [-2.0, 0.5, 1.0, 0.5]);
+        draw_some(&mut app, &ids[4..], [-2.0, 1.5, 1.0, 1.5]);
+
+        send(&mut app, &ids, Vec2::new(-0.5, -2.0));
+
+        assert_near(front_middle(&app, ids[4]), Vec2::new(-0.5, -1.5));
+        let places: Vec<Vec2> = ids
+            .iter()
+            .map(|&id| {
+                let member = in_wall(&app, id).unwrap();
+                app.world().get::<Wall>(member.wall).unwrap().places[member.place].position
+            })
+            .collect();
+        for (first, place) in places.iter().enumerate() {
+            for other in &places[first + 1..] {
+                assert!(place.distance(*other) >= 0.6, "{place} and {other}");
+            }
+        }
     }
 
     #[rstest]
@@ -1406,7 +1484,7 @@ mod tests {
         draw_some(&mut app, &ids[..20], [-1.0, 6.0, 0.4, 6.0]);
         run(&mut app, 30);
         let stands = front_middle(&app, ids[0]);
-        let target = Vec2::new(-6.0, -0.5);
+        let target = Vec2::new(-12.0, -0.5);
 
         send(&mut app, &ids, target);
         run(&mut app, 60);
@@ -1414,7 +1492,7 @@ mod tests {
         assert_eq!(front_middle(&app, ids[0]), stands);
         for &id in &ids[20..] {
             let at = position(&app, id);
-            assert!(at.distance(target) < 3.0, "{at} is far from {target}");
+            assert!(at.distance(target) < 5.0, "{at} is far from {target}");
         }
     }
 
