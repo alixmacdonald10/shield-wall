@@ -28,6 +28,8 @@ const WALKER_SHARE: f32 = 1.6;
 const FIRST_WALKER_SHARE: f32 = 0.5;
 /// The same for a loose walker against a soldier in a wall. Wall soldiers walk back after a push, so
 /// a walker who gave way to them could be held against the wall for ever.
+// TODO: make a shield wall solid, so that no one can walk through it. It needs the paths round walls
+// first (see `route::plan`), and a way out for a soldier who is taken from inside a wall.
 const SHOVING_SHARE: f32 = 0.6;
 
 /// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
