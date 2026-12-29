@@ -7,9 +7,14 @@ use std::{
 use bevy::prelude::*;
 use serde::Deserialize;
 
-use crate::{error::SettingsError, map::TileMap};
+use crate::{
+    error::SettingsError,
+    map::{Tile, TileMap},
+};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
+const MAX_SOLDIERS: u16 = 200;
+const MAX_SOLDIER_SPEED: f32 = 20.0;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +29,7 @@ pub struct CameraSettings {
 
 impl CameraSettings {
     fn validate(&self) -> Result<(), SettingsError> {
-        let positive = |value: f32| value.is_finite() && value > 0.0;
-        let checks = [
+        all_valid(&[
             ("camera.pan_speed", positive(self.pan_speed)),
             (
                 "camera.turn_speed_degrees",
@@ -41,11 +45,62 @@ impl CameraSettings {
                 "camera.pitch_degrees",
                 positive(self.pitch_degrees) && self.pitch_degrees < 90.0,
             ),
-        ];
-        match checks.into_iter().find(|(_, valid)| !valid) {
-            Some((field, _)) => Err(SettingsError::BadValue { field }),
-            None => Ok(()),
+        ])
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WarbandSettings {
+    pub soldiers: u16,
+    pub speed: f32,
+}
+
+impl WarbandSettings {
+    fn validate(&self) -> Result<(), SettingsError> {
+        all_valid(&[
+            (
+                "warband.soldiers",
+                (1..=MAX_SOLDIERS).contains(&self.soldiers),
+            ),
+            (
+                "warband.speed",
+                positive(self.speed) && self.speed <= MAX_SOLDIER_SPEED,
+            ),
+        ])
+    }
+}
+
+/// How fast a soldier is on slow ground, as a part of the normal speed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainSettings {
+    pub bog_speed: f32,
+    pub crossing_speed: f32,
+}
+
+impl TerrainSettings {
+    /// The part of the normal speed that a soldier keeps at the point. Off the map counts as grass.
+    #[must_use]
+    pub fn speed_at(&self, map: &TileMap, point: Vec2) -> f32 {
+        map.tile_at(point)
+            .map_or(1.0, |tile| self.speed_factor(tile))
+    }
+
+    fn speed_factor(&self, tile: Tile) -> f32 {
+        match tile {
+            Tile::Bog => self.bog_speed,
+            Tile::Ford => self.crossing_speed,
+            Tile::Grass | Tile::DeepWater => 1.0,
         }
+    }
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        let part = |value: f32| positive(value) && value <= 1.0;
+        all_valid(&[
+            ("terrain.bog_speed", part(self.bog_speed)),
+            ("terrain.crossing_speed", part(self.crossing_speed)),
+        ])
     }
 }
 
@@ -53,6 +108,8 @@ impl CameraSettings {
 #[serde(deny_unknown_fields)]
 struct SettingsFile {
     camera: CameraSettings,
+    warband: WarbandSettings,
+    terrain: TerrainSettings,
     map: MapSection,
 }
 
@@ -65,6 +122,8 @@ struct MapSection {
 #[derive(Resource, Debug, Clone)]
 pub struct Settings {
     pub camera: CameraSettings,
+    pub warband: WarbandSettings,
+    pub terrain: TerrainSettings,
     pub map: TileMap,
 }
 
@@ -74,8 +133,12 @@ impl Settings {
     pub fn parse(text: &str) -> Result<Self, SettingsError> {
         let file: SettingsFile = toml::from_str(text)?;
         file.camera.validate()?;
+        file.warband.validate()?;
+        file.terrain.validate()?;
         Ok(Self {
             camera: file.camera,
+            warband: file.warband,
+            terrain: file.terrain,
             map: TileMap::parse(&file.map.rows)?,
         })
     }
@@ -105,6 +168,19 @@ impl Settings {
 
 #[derive(Resource)]
 pub struct SettingsPath(pub PathBuf);
+
+fn positive(value: f32) -> bool {
+    value.is_finite() && value > 0.0
+}
+
+/// # Errors
+/// Returns `BadValue` with the name of the first field that is not valid.
+fn all_valid(checks: &[(&'static str, bool)]) -> Result<(), SettingsError> {
+    match checks.iter().find(|(_, valid)| !valid) {
+        Some(&(field, _)) => Err(SettingsError::BadValue { field }),
+        None => Ok(()),
+    }
+}
 
 /// Reads the settings file again on R. A bad file keeps the settings that are in use.
 pub fn reload_settings(
@@ -148,6 +224,14 @@ min_distance = 10.0
 max_distance = 60.0
 pitch_degrees = 50.0
 
+[warband]
+soldiers = 30
+speed = 3.0
+
+[terrain]
+bog_speed = 0.4
+crossing_speed = 0.6
+
 [map]
 rows = """
 ..~=
@@ -172,6 +256,27 @@ rows = """
 
         assert!((settings.camera.pan_speed - 20.0).abs() < f32::EPSILON);
         assert_eq!(settings.map.tiles().count(), 8);
+    }
+
+    #[rstest]
+    #[case::grass(Tile::Grass, 1.0)]
+    #[case::bog(Tile::Bog, 0.4)]
+    #[case::crossing(Tile::Ford, 0.6)]
+    fn slows_a_soldier_on_slow_ground(#[case] tile: Tile, #[case] factor: f32) {
+        let settings = Settings::parse(VALID).unwrap();
+
+        assert!((settings.terrain.speed_factor(tile) - factor).abs() < f32::EPSILON);
+    }
+
+    #[rstest]
+    #[case::in_bog(Vec2::new(-0.5, 0.5), 0.4)]
+    #[case::off_the_map(Vec2::new(9.0, 0.0), 1.0)]
+    fn gives_the_speed_of_the_ground_under_a_point(#[case] point: Vec2, #[case] factor: f32) {
+        let settings = Settings::parse(VALID).unwrap();
+
+        let speed = settings.terrain.speed_at(&settings.map, point);
+
+        assert!((speed - factor).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -200,6 +305,22 @@ rows = """
     #[case::flat_pitch("pitch_degrees = 50.0", "pitch_degrees = 0.0", ErrorCode::BadValue)]
     #[case::vertical_pitch("pitch_degrees = 50.0", "pitch_degrees = 90.0", ErrorCode::BadValue)]
     #[case::bad_map(".b~~", ".b~", ErrorCode::MapRowWidth)]
+    #[case::no_soldiers("soldiers = 30", "soldiers = 0", ErrorCode::BadValue)]
+    #[case::too_many_soldiers("soldiers = 30", "soldiers = 201", ErrorCode::BadValue)]
+    #[case::negative_soldiers("soldiers = 30", "soldiers = -1", ErrorCode::Syntax)]
+    #[case::zero_soldier_speed("\nspeed = 3.0", "\nspeed = 0.0", ErrorCode::BadValue)]
+    #[case::too_fast("\nspeed = 3.0", "\nspeed = 20.1", ErrorCode::BadValue)]
+    #[case::soldier_speed_not_a_number("\nspeed = 3.0", "\nspeed = nan", ErrorCode::BadValue)]
+    #[case::zero_bog_speed("bog_speed = 0.4", "bog_speed = 0.0", ErrorCode::BadValue)]
+    #[case::bog_faster_than_grass("bog_speed = 0.4", "bog_speed = 1.1", ErrorCode::BadValue)]
+    #[case::zero_crossing_speed(
+        "crossing_speed = 0.6",
+        "crossing_speed = 0.0",
+        ErrorCode::BadValue
+    )]
+    #[case::fast_crossing("crossing_speed = 0.6", "crossing_speed = inf", ErrorCode::BadValue)]
+    #[case::unknown_warband_key("[warband]", "[warband]\nextra = 1", ErrorCode::Syntax)]
+    #[case::unknown_terrain_key("[terrain]", "[terrain]\nextra = 1", ErrorCode::Syntax)]
     fn rejects_a_bad_file(#[case] old: &str, #[case] new: &str, #[case] code: ErrorCode) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -211,6 +332,10 @@ rows = """
     #[case::equal_min_and_max_distance("min_distance = 10.0", "min_distance = 60.0")]
     #[case::steep_pitch("pitch_degrees = 50.0", "pitch_degrees = 89.9")]
     #[case::small_step("zoom_step = 3.0", "zoom_step = 0.1")]
+    #[case::one_soldier("soldiers = 30", "soldiers = 1")]
+    #[case::most_soldiers("soldiers = 30", "soldiers = 200")]
+    #[case::fastest("\nspeed = 3.0", "\nspeed = 20.0")]
+    #[case::no_slowing("bog_speed = 0.4", "bog_speed = 1.0")]
     fn accepts_values_inside_the_limits(#[case] old: &str, #[case] new: &str) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -305,13 +430,14 @@ rows = """
     }
 
     #[rstest]
-    #[case::good_file_on_r(KeyCode::KeyR, "pan_speed = 5.0", 5.0)]
-    #[case::bad_file_on_r(KeyCode::KeyR, "pan_speed = -5.0", 20.0)]
-    #[case::other_key(KeyCode::KeyT, "pan_speed = 5.0", 20.0)]
+    #[case::good_file_on_r(KeyCode::KeyR, "pan_speed = 5.0", 5.0, true)]
+    #[case::bad_file_on_r(KeyCode::KeyR, "pan_speed = -5.0", 20.0, false)]
+    #[case::other_key(KeyCode::KeyT, "pan_speed = 5.0", 20.0, false)]
     fn reload_takes_only_a_good_file_on_r(
         #[case] key: KeyCode,
         #[case] line: &str,
         #[case] speed: f32,
+        #[case] restarts: bool,
     ) {
         let (app, path) = app_after_pressing(key, &VALID.replacen("pan_speed = 20.0", line, 1));
         fs::remove_file(path).unwrap();
@@ -319,5 +445,8 @@ rows = """
         let settings = app.world().resource::<Settings>();
 
         assert!((settings.camera.pan_speed - speed).abs() < f32::EPSILON);
+        // The warband restarts when the settings are marked as changed.
+        let settings = app.world().resource_ref::<Settings>();
+        assert_eq!(settings.last_changed() != settings.added(), restarts);
     }
 }

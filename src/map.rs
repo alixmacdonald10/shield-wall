@@ -2,7 +2,15 @@ use bevy::math::Vec2;
 
 use crate::error::SettingsError;
 
+/// Half of the width of a soldier. No part of a standing soldier hangs over deep water.
+pub const BODY_RADIUS: f32 = 0.3;
+
 const MAX_SIDE: usize = 200;
+/// The distance between the points that a line check reads.
+const LINE_SAMPLE: f32 = 0.1;
+
+/// A tile position as (column, row).
+pub type Cell = (u16, u16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tile {
@@ -10,6 +18,19 @@ pub enum Tile {
     Bog,
     DeepWater,
     Ford,
+}
+
+impl Tile {
+    /// The height of the ground on the tile. Water and bog sit lower than grass.
+    #[must_use]
+    pub fn top(self) -> f32 {
+        match self {
+            Self::Grass => 0.0,
+            Self::Bog => -0.08,
+            Self::DeepWater => -0.3,
+            Self::Ford => -0.15,
+        }
+    }
 }
 
 /// A rectangle of tiles. One tile is one world unit, and the map centre is the world origin.
@@ -61,6 +82,79 @@ impl TileMap {
         })
     }
 
+    #[must_use]
+    pub fn size(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    /// The tile that holds the point, or `None` off the map.
+    #[must_use]
+    pub fn cell_at(&self, point: Vec2) -> Option<Cell> {
+        let from_corner = point + self.half_extent();
+        let size = self.half_extent() * 2.0;
+        // A NaN fails both comparisons.
+        if !(from_corner.cmpge(Vec2::ZERO).all() && from_corner.cmplt(size).all()) {
+            return None;
+        }
+        // In range, so the casts cannot truncate or lose a sign.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cell = (from_corner.x as u16, from_corner.y as u16);
+        Some(cell)
+    }
+
+    /// The centre of a tile on the world X and Z axes.
+    #[must_use]
+    pub fn centre(&self, cell: Cell) -> Vec2 {
+        Vec2::new(f32::from(cell.0), f32::from(cell.1)) + Vec2::splat(0.5) - self.half_extent()
+    }
+
+    /// The tile under the point, or `None` off the map.
+    #[must_use]
+    pub fn tile_at(&self, point: Vec2) -> Option<Tile> {
+        let (column, row) = self.cell_at(point)?;
+        let index = usize::from(row) * usize::from(self.width) + usize::from(column);
+        self.tiles.get(index).copied()
+    }
+
+    /// The height of the ground at the point. Off the map counts as grass.
+    #[must_use]
+    pub fn ground_height(&self, point: Vec2) -> f32 {
+        self.tile_at(point).map_or(0.0, Tile::top)
+    }
+
+    /// True when the point is on the map and not in deep water.
+    #[must_use]
+    pub fn walkable(&self, point: Vec2) -> bool {
+        self.tile_at(point)
+            .is_some_and(|tile| tile != Tile::DeepWater)
+    }
+
+    /// True when a whole soldier fits at the point.
+    #[must_use]
+    pub fn standable(&self, point: Vec2) -> bool {
+        // A soldier is narrower than a tile, so the four corners find every tile under it.
+        [
+            Vec2::ONE,
+            Vec2::NEG_ONE,
+            Vec2::new(1.0, -1.0),
+            Vec2::new(-1.0, 1.0),
+        ]
+        .into_iter()
+        .all(|corner| self.walkable(point + corner * BODY_RADIUS))
+    }
+
+    /// True when a soldier can walk straight from one point to the other.
+    #[must_use]
+    pub fn clear_line(&self, from: Vec2, to: Vec2) -> bool {
+        line_points(from, to).all(|point| self.standable(point))
+    }
+
+    /// True when no point of the straight line is in deep water or off the map.
+    #[must_use]
+    pub fn dry_line(&self, from: Vec2, to: Vec2) -> bool {
+        line_points(from, to).all(|point| self.walkable(point))
+    }
+
     /// Half of the map size on the world X and Z axes.
     #[must_use]
     pub fn half_extent(&self) -> Vec2 {
@@ -69,15 +163,26 @@ impl TileMap {
 
     /// Each tile with its centre on the world X and Z axes. The first row has the lowest Z.
     pub fn tiles(&self) -> impl Iterator<Item = (Vec2, Tile)> {
-        let first_centre = Vec2::splat(0.5) - self.half_extent();
         (0..self.height)
             .flat_map(move |row| (0..self.width).map(move |column| (column, row)))
             .zip(&self.tiles)
-            .map(move |((column, row), tile)| {
-                let offset = Vec2::new(f32::from(column), f32::from(row));
-                (first_centre + offset, *tile)
-            })
+            .map(move |(cell, tile)| (self.centre(cell), *tile))
     }
+}
+
+/// Points from one end of a line to the other, no further apart than `LINE_SAMPLE`.
+fn line_points(from: Vec2, to: Vec2) -> impl Iterator<Item = Vec2> {
+    let steps = line_steps(from.distance(to));
+    (0..=steps).map(move |step| from.lerp(to, f32::from(step) / f32::from(steps)))
+}
+
+/// How many steps a line of this length needs, so that no step is longer than `LINE_SAMPLE`.
+#[must_use]
+pub fn line_steps(length: f32) -> u16 {
+    // The longest line on the largest map needs far fewer steps than `u16` holds.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = (length / LINE_SAMPLE).ceil().max(1.0) as u16;
+    steps
 }
 
 #[cfg(test)]
@@ -137,6 +242,67 @@ mod tests {
                 assert_eq!(error.code(), ErrorCode::MapTooLarge);
             }
         }
+    }
+
+    /// 4 by 3 tiles, so x runs from -2 to 2 and z from -1.5 to 1.5. Water is at column 2, row 1.
+    fn pond() -> TileMap {
+        TileMap::parse("....\nb.~=\n....\n").unwrap()
+    }
+
+    #[rstest]
+    #[case::first_tile(Vec2::new(-2.0, -1.5), Some((0, 0)))]
+    #[case::inside(Vec2::new(0.5, 0.2), Some((2, 1)))]
+    #[case::last_tile(Vec2::new(1.99, 1.49), Some((3, 2)))]
+    #[case::left_of_the_map(Vec2::new(-2.01, 0.0), None)]
+    #[case::right_of_the_map(Vec2::new(2.0, 0.0), None)]
+    #[case::above_the_map(Vec2::new(0.0, -1.51), None)]
+    #[case::below_the_map(Vec2::new(0.0, 1.5), None)]
+    #[case::not_a_number(Vec2::new(f32::NAN, 0.0), None)]
+    fn finds_the_tile_under_a_point(#[case] point: Vec2, #[case] cell: Option<Cell>) {
+        assert_eq!(pond().cell_at(point), cell);
+    }
+
+    #[test]
+    fn gives_the_centre_and_kind_of_a_tile() {
+        let map = pond();
+
+        assert_eq!(map.size(), (4, 3));
+        assert_eq!(map.centre((3, 1)), Vec2::new(1.5, 0.0));
+        assert_eq!(map.tile_at(Vec2::new(-1.5, 0.0)), Some(Tile::Bog));
+        assert_eq!(map.tile_at(Vec2::new(1.5, 0.0)), Some(Tile::Ford));
+        assert_eq!(map.tile_at(Vec2::new(9.0, 0.0)), None);
+    }
+
+    #[rstest]
+    #[case::grass(Vec2::new(-0.5, 0.0), true, true)]
+    #[case::ford(Vec2::new(1.5, 0.0), true, true)]
+    #[case::water(Vec2::new(0.5, 0.0), false, false)]
+    #[case::off_the_map(Vec2::new(3.0, 0.0), false, false)]
+    #[case::beside_water(Vec2::new(-0.2, 0.0), true, false)]
+    #[case::clear_of_water(Vec2::new(-0.35, 0.0), true, true)]
+    #[case::at_the_map_edge(Vec2::new(-1.8, 1.0), true, false)]
+    #[case::corner_over_water(Vec2::new(-0.2, -0.7), true, false)]
+    #[case::other_side_over_water(Vec2::new(1.2, 0.7), true, false)]
+    #[case::far_side_over_water(Vec2::new(-0.2, 0.7), true, false)]
+    #[case::last_corner_over_water(Vec2::new(1.2, -0.7), true, false)]
+    fn knows_where_a_soldier_can_be(
+        #[case] point: Vec2,
+        #[case] walkable: bool,
+        #[case] standable: bool,
+    ) {
+        assert_eq!(pond().walkable(point), walkable);
+        assert_eq!(pond().standable(point), standable);
+    }
+
+    #[rstest]
+    #[case::along_grass(Vec2::new(-1.5, -1.0), Vec2::new(1.5, -1.0), true)]
+    #[case::over_water(Vec2::new(-0.5, 0.0), Vec2::new(1.5, 0.0), false)]
+    #[case::ends_in_water(Vec2::new(-0.5, 0.0), Vec2::new(0.5, 0.0), false)]
+    #[case::clips_the_water(Vec2::new(-0.5, -1.0), Vec2::new(1.5, 0.0), false)]
+    #[case::no_length(Vec2::new(-0.5, 0.0), Vec2::new(-0.5, 0.0), true)]
+    fn checks_a_straight_walk(#[case] from: Vec2, #[case] to: Vec2, #[case] clear: bool) {
+        assert_eq!(pond().clear_line(from, to), clear);
+        assert_eq!(pond().clear_line(to, from), clear);
     }
 
     proptest! {

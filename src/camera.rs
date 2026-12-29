@@ -104,7 +104,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::map::TileMap;
+    use crate::{
+        map::TileMap,
+        settings::{TerrainSettings, WarbandSettings},
+    };
 
     const SETTINGS: CameraSettings = CameraSettings {
         pan_speed: 20.0,
@@ -206,6 +209,14 @@ mod tests {
             .init_resource::<MouseScrollPixelsPerLine>()
             .insert_resource(Settings {
                 camera: SETTINGS,
+                warband: WarbandSettings {
+                    soldiers: 1,
+                    speed: 1.0,
+                },
+                terrain: TerrainSettings {
+                    bog_speed: 1.0,
+                    crossing_speed: 1.0,
+                },
                 map: TileMap::parse(&rows).unwrap(),
             })
             .add_systems(Startup, spawn_camera)

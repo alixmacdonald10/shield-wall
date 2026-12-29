@@ -1,14 +1,23 @@
 mod camera;
+mod control;
 mod error;
 mod map;
 mod map_view;
+mod movement;
+mod route;
 mod settings;
+mod soldier;
+mod soldier_view;
+mod spots;
 
 use std::path::Path;
 
 use bevy::prelude::*;
 
-use crate::settings::{Settings, SettingsPath};
+use crate::{
+    control::Drag,
+    settings::{Settings, SettingsPath},
+};
 
 fn main() -> AppExit {
     // shortcut: the path is set at build time, so the binary runs only from this checkout. Look next to the binary if the demo is ever shared.
@@ -30,15 +39,32 @@ fn main() -> AppExit {
             }),
             ..default()
         }))
+        .add_plugins(movement::MovementPlugin)
         .insert_resource(SettingsPath(path))
         .insert_resource(settings)
-        .add_systems(Startup, (camera::spawn_camera, map_view::spawn_light))
+        .init_resource::<Drag>()
+        .add_systems(
+            Startup,
+            (
+                camera::spawn_camera,
+                map_view::spawn_light,
+                soldier_view::spawn_drag_box,
+            ),
+        )
         .add_systems(
             Update,
             (
                 settings::reload_settings,
                 map_view::spawn_map.run_if(resource_changed::<Settings>),
+                soldier::spawn_warband.run_if(resource_changed::<Settings>),
                 camera::control_camera,
+                control::track_drag,
+                control::select,
+                control::order,
+                soldier_view::dress_soldiers,
+                soldier_view::place_soldiers,
+                soldier_view::ring_selected,
+                soldier_view::show_drag_box,
             )
                 .chain(),
         )

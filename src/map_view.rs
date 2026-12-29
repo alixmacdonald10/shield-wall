@@ -45,13 +45,13 @@ pub fn spawn_map(
     let ford = material(0.42, 0.66, 0.74);
 
     for (centre, tile) in settings.map.tiles() {
-        // The top of the tile is the ground level. Water and bog sit lower.
-        let (material, top) = match tile {
-            Tile::Grass => (&grass, 0.0),
-            Tile::Bog => (&bog, -0.08),
-            Tile::DeepWater => (&deep_water, -0.3),
-            Tile::Ford => (&ford, -0.15),
+        let material = match tile {
+            Tile::Grass => &grass,
+            Tile::Bog => &bog,
+            Tile::DeepWater => &deep_water,
+            Tile::Ford => &ford,
         };
+        let top = tile.top();
         commands.spawn((
             TileView,
             Mesh3d(mesh.clone()),
