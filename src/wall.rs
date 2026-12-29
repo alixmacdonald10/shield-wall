@@ -135,7 +135,7 @@ pub struct StandingWalls<'w, 's> {
 }
 
 impl StandingWalls<'_, '_> {
-    /// The places that the walls stand on once they close ranks without the `leaving` soldiers.
+    /// The ground that the walls need once they close ranks without the `leaving` soldiers.
     #[must_use]
     pub fn held_without(&self, leaving: &[Entity]) -> Vec<Vec2> {
         let mut held = Vec::new();
@@ -147,7 +147,17 @@ impl StandingWalls<'_, '_> {
                 .map(|(_, member)| member.place)
                 .collect();
             fill_gaps(&wall.places, &mut taken);
-            held.extend(taken.into_iter().map(|place| wall.places[place].position));
+            // The whole of each column that keeps a soldier, because soldiers step up through it.
+            let along = wall.front.along;
+            let columns = wall.places.iter().filter(|other| {
+                taken.iter().any(|&place| {
+                    (other.position - wall.places[place].position)
+                        .dot(along)
+                        .abs()
+                        < 0.1
+                })
+            });
+            held.extend(columns.map(|other| other.position));
         }
         held
     }
@@ -881,6 +891,81 @@ mod tests {
             .count()
     }
 
+    // Half of a wall, picked with a box, slides along its own line.
+    #[rstest]
+    #[case::a_narrow_wall([-3.0, 6.0, 3.0, 6.0], [-6.0, 6.0, -1.0, 6.0])]
+    #[case::by_one_tile([-4.0, 6.0, 4.0, 6.0], [-5.0, 6.0, -1.0, 6.0])]
+    #[case::by_two_tiles([-5.0, 6.0, 5.0, 6.0], [-7.0, 6.0, -2.0, 6.0])]
+    #[case::a_wide_wall([-6.0, 6.0, 6.0, 6.0], [-7.0, 6.0, -1.0, 6.0])]
+    fn half_of_a_wall_slides_sideways_and_both_settle(
+        #[case] first: [f32; 4],
+        #[case] second: [f32; 4],
+    ) {
+        let mut app = battlefield();
+        draw(
+            &mut app,
+            Vec2::new(first[0], first[1]),
+            Vec2::new(first[2], first[3]),
+        );
+        run(&mut app, 60);
+        // What a box around the left half takes.
+        let mut left = soldier_ids(&mut app);
+        left.retain(|&id| soldier(&app, id).position.x < 0.0);
+        draw_some(&mut app, &left, second);
+        run(&mut app, 60);
+
+        assert_eq!(walking(&mut app), 0);
+        let out = out_of_place(&mut app);
+        assert!(out.is_empty(), "{} out of place: {out:?}", out.len());
+    }
+
+    #[test]
+    fn a_wall_drawn_again_stands_on_the_same_line() {
+        let mut app = app(open_ground());
+        let [id] = spawn_soldiers(&mut app, [Vec2::new(-1.0, 3.0)]);
+        draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
+
+        draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
+
+        assert_eq!(soldier(&app, id).route.back(), Some(&Vec2::new(-1.0, 0.0)));
+    }
+
+    fn held_without(app: &mut App, leaving: Vec<Entity>) -> Vec<Vec2> {
+        app.world_mut()
+            .run_system_once(move |standing: StandingWalls| standing.held_without(&leaving))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_ground_behind_a_held_place_is_held_too() {
+        let mut app = app(open_ground());
+        let wall = two_deep(&mut app);
+        join(&mut app, Vec2::ZERO, wall, 0);
+
+        assert_eq!(held_without(&mut app, vec![]), [Vec2::ZERO, Vec2::Y]);
+    }
+
+    #[test]
+    fn the_ground_of_a_wall_is_held_as_it_will_be_after_it_closes_ranks() {
+        let mut app = app(open_ground());
+        // Two places in front, and one behind the second of them.
+        let places = [(0, 0.0, 0.0), (0, 1.0, 0.0), (1, 1.0, 1.0)].map(|(rank, x, y)| Place {
+            rank,
+            position: Vec2::new(x, y),
+        });
+        let wall = app
+            .world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap(),
+                places: places.to_vec(),
+            })
+            .id();
+        join(&mut app, Vec2::ONE, wall, 2);
+
+        // The rear soldier steps across to the first place, so only that column is held.
+        assert_eq!(held_without(&mut app, vec![]), [Vec2::ZERO]);
+    }
+
     // Some places of the second wall can only be reached through the first one.
     #[rstest]
     #[case::straight_across(15, [-3.0, 6.0, 3.0, 6.0], [0.0, 3.0, 0.0, 9.0])]
@@ -1038,10 +1123,31 @@ mod tests {
         app.world_mut().run_system_once(hold_places).unwrap();
         // Further than a soldier stands off, but less than the step that counts as moving.
         app.world_mut().get_mut::<Soldier>(id).unwrap().position.x += 0.23;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::ZERO);
 
         app.world_mut().run_system_once(hold_places).unwrap();
 
         assert_eq!(soldier(&app, id).route, [Vec2::ZERO]);
+    }
+
+    #[test]
+    fn a_soldier_who_moves_on_gets_the_whole_time_again() {
+        let mut app = app(open_ground());
+        let wall = two_deep(&mut app);
+        let id = join(&mut app, Vec2::new(2.0, 0.0), wall, 0);
+        app.world_mut().run_system_once(hold_places).unwrap();
+        for moved in [0.0, 0.3, 0.0] {
+            app.world_mut().get_mut::<Soldier>(id).unwrap().position.x += moved;
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs(9));
+
+            app.world_mut().run_system_once(hold_places).unwrap();
+        }
+
+        assert_ne!(soldier(&app, id).route.len(), 0);
     }
 
     #[test]
