@@ -5,8 +5,8 @@ use std::{collections::VecDeque, f32::consts::FRAC_PI_3, iter};
 use bevy::prelude::*;
 
 use crate::{
-    battle::{Health, SOLDIER_REACH},
-    map::TileMap,
+    battle::Health,
+    map::{BODY_RADIUS, TileMap},
     route::plan,
     settings::{Settings, TerrainSettings},
     soldier::Soldier,
@@ -18,9 +18,10 @@ pub const GIANT_RADIUS: f32 = 0.5;
 pub const GIANT_HEIGHT: f32 = 2.4;
 /// Half of the angle that a swing covers: this much to each side of where the giant faces.
 pub const SWING_HALF_ANGLE: f32 = FRAC_PI_3;
-/// A giant walks up to this distance before it swings. It is inside the reach of a soldier, so that
-/// a soldier who holds their ground can hit back.
-const SWING_DISTANCE: f32 = SOLDIER_REACH - 0.1;
+/// A giant walks up until it all but touches a soldier before it swings. That is inside the reach of
+/// a soldier, so that one who holds their ground can hit back, and in a wall those beside them can
+/// too.
+const SWING_DISTANCE: f32 = GIANT_RADIUS + BODY_RADIUS + 0.05;
 /// The time between two searches for the nearest soldier.
 const LOOK_SECONDS: f32 = 0.25;
 /// How far the giants start from the top edge of the map, and from each other, in tiles.
@@ -431,8 +432,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::close_enough(0.99, true)]
-    #[case::a_step_too_far(1.01, false)]
+    #[case::close_enough(0.84, true)]
+    #[case::a_step_too_far(0.86, false)]
     fn a_swing_starts_at_a_soldier_who_is_close(#[case] distance: f32, #[case] swings: bool) {
         let mut app = app(&open_ground());
         let id = giant(&mut app, Vec2::ZERO, WALKING);

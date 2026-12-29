@@ -90,6 +90,7 @@ fn main() -> AppExit {
                     battle_view::dress_giants,
                     battle_view::place_giants,
                     battle_view::show_swings,
+                    battle_view::show_stabs,
                     battle_view::show_health,
                     battle_view::ring_targets,
                     battle_view::show_outcome,

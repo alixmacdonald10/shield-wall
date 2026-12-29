@@ -32,7 +32,7 @@ The demo works if:
 
 - All soldiers start with the same health and stamina. Each soldier tracks their own values.
 - The player orders one soldier or a group.
-- A soldier hits any enemy in reach. A soldier does not chase without an order.
+- A soldier hits any enemy in reach, and a short line shows each hit. A soldier does not chase without an order.
 - Right-click a giant to attack it. A loose soldier follows it until one of the two is dead. Soldiers taken from only some of a wall leave the wall and do the same.
 - A move order, a new wall or X ends an attack.
 - A bar shows the health of anyone who is hurt. The dead leave the map.
@@ -48,6 +48,8 @@ The demo works if:
 - The number of soldiers and the length of the line set the depth.
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers, on their place, can reach it, unless the giant is behind the wall. Walls that attack the same giant stand side by side in one line, in the order that they stood, so a wall behind another comes up beside it.
+- A wall without an order holds its ground. It does not turn, step up or chase. Those beside a giant stab it.
+- Shields lock a wall: a giant cannot push a soldier who is at their place in one. Your own soldiers can still push past. A soldier who is away from their place, as in a wall on the march, is not locked.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
 - From the front, a wall takes less damage. Rows behind add to this.
 - A wall of two ranks or more is braced: a swing knocks no one in it back. A wall of one rank is not.
@@ -64,7 +66,7 @@ The demo works if:
 ## Giants
 
 - Giants wait across the river until a soldier comes within 10 tiles. Then all of them attack, until the restart.
-- A giant walks to the soldier who is the shortest walk away. Giants use no formation.
+- A giant walks to the soldier who is the shortest walk away. It walks up until it all but touches them, then swings. Giants use no formation.
 - A giant shows a wind-up, a red fan on the ground, then swings. The fan does not turn after the wind-up starts, so a soldier can step out of it.
 - The swing hurts every soldier in the fan. It also knocks back each one who is not in a braced wall.
 - A giant has much more health and strength than a soldier.

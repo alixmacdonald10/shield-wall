@@ -73,6 +73,19 @@ pub fn outcome(soldiers: usize, giants: usize) -> Option<Outcome> {
     }
 }
 
+/// The nearest of the giants that a soldier at `from` can hit. Each comes as its position and what
+/// the caller wants of it.
+pub fn nearest_in_reach<T>(from: Vec2, giants: impl IntoIterator<Item = (Vec2, T)>) -> Option<T> {
+    giants
+        .into_iter()
+        .filter(|&(giant, _)| in_reach(from, giant))
+        .min_by(|(a, _), (b, _)| {
+            from.distance_squared(*a)
+                .total_cmp(&from.distance_squared(*b))
+        })
+        .map(|(_, wanted)| wanted)
+}
+
 /// Each soldier hits the nearest giant in reach, then waits before the next hit.
 pub fn strike(
     time: Res<Time>,
@@ -85,15 +98,11 @@ pub fn strike(
         if reload.0 > 0.0 {
             continue;
         }
-        let at = soldier.position;
-        let nearest = giants
+        let living = giants
             .iter_mut()
-            .filter(|(giant, health)| health.left > 0.0 && in_reach(at, giant.position))
-            .min_by(|(a, _), (b, _)| {
-                at.distance_squared(a.position)
-                    .total_cmp(&at.distance_squared(b.position))
-            });
-        if let Some((_, mut health)) = nearest {
+            .filter(|(_, health)| health.left > 0.0)
+            .map(|(giant, health)| (giant.position, health));
+        if let Some(mut health) = nearest_in_reach(soldier.position, living) {
             health.left -= settings.warband.damage;
             reload.0 = settings.warband.hit_seconds;
         }
@@ -334,6 +343,57 @@ mod tests {
             for facing in facings {
                 assert!(facing.y < 0.0, "step {step}: {facing}");
             }
+        }
+    }
+
+    // A wall without an order does not turn or step up. Those beside a giant stab it.
+    #[test]
+    fn a_wall_holds_its_ground_and_stabs_a_giant_that_comes_to_it() {
+        let mut app = battle();
+        app.world_mut()
+            .run_system_once(
+                |mut commands: Commands,
+                 settings: Res<Settings>,
+                 standing: StandingWalls,
+                 mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    let (from, to) = (Vec2::new(-3.0, 8.0), Vec2::new(3.0, 8.0));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+        run(&mut app, 8);
+        let stands = |app: &mut App| -> Vec<(Entity, Vec2)> {
+            app.world_mut()
+                .query::<(Entity, &Soldier)>()
+                .iter(app.world())
+                .map(|(id, soldier)| (id, soldier.position))
+                .collect()
+        };
+        let before = stands(&mut app);
+        let ids = giants(&mut app);
+        for &id in &ids[1..] {
+            app.world_mut().despawn(id);
+        }
+        // In front of the wall, at one side of its middle.
+        app.world_mut().get_mut::<Giant>(ids[0]).unwrap().position = Vec2::new(1.0, 6.6);
+        let health = left(&app, ids[0]);
+
+        // Long enough for one swing, which kills no one.
+        run(&mut app, 2);
+
+        assert!(left(&app, ids[0]) < health);
+        let at = app.world().get::<Giant>(ids[0]).unwrap().position;
+        let beside = before
+            .iter()
+            .filter(|(_, stood)| in_reach(*stood, at))
+            .count();
+        assert!(beside >= 2, "{beside} can reach it");
+        for (id, stood) in before {
+            let now = app.world().get::<Soldier>(id).unwrap().position;
+            assert!(now.distance(stood) < 0.01, "{stood} {now}");
         }
     }
 

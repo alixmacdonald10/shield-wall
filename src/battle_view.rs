@@ -1,5 +1,5 @@
-//! Draws the giants, the fan of a swing, the health bars, the ring round a target and the end of
-//! the battle.
+//! Draws the giants, the fan of a swing, the thrusts of the soldiers, the health bars, the ring
+//! round a target and the end of the battle.
 
 use std::{f32::consts::FRAC_PI_2, iter};
 
@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::{
     attack::{Attacking, Following},
-    battle::{Health, Outcome, outcome},
+    battle::{Health, Outcome, Reload, nearest_in_reach, outcome},
     giant::{Act, GIANT_HEIGHT, GIANT_RADIUS, Giant, SWING_HALF_ANGLE, giant_centre},
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, Selected, Soldier},
@@ -21,6 +21,10 @@ const SOLDIER_BAR: f32 = 0.6;
 const GIANT_BAR: f32 = 1.4;
 const BAR_GAP: f32 = 0.25;
 const TARGET_RADIUS: f32 = GIANT_RADIUS + 0.35;
+/// The seconds that the thrust of a hit stays on the screen.
+const STAB_SECONDS: f32 = 0.2;
+/// How far a thrust rises on its way, in tiles.
+const STAB_RISE: f32 = 0.5;
 /// The number of straight lines in the round edge of a fan.
 const FAN_STEPS: u16 = 12;
 
@@ -113,6 +117,34 @@ pub fn show_swings(
                 .into_iter()
                 .map(|point| Vec3::new(point.x, height, point.y)),
             Color::srgb(1.0, 0.1, 0.05),
+        );
+    }
+}
+
+/// Shows a thrust from each soldier who has just hit a giant.
+pub fn show_stabs(
+    settings: Res<Settings>,
+    soldiers: Query<(&Soldier, &Reload)>,
+    giants: Query<&Giant>,
+    mut gizmos: Gizmos<BattleLines>,
+) {
+    // A hit starts the wait for the next one, so a long wait means a fresh hit.
+    let fresh = settings.warband.hit_seconds - STAB_SECONDS;
+    for (soldier, reload) in &soldiers {
+        if reload.0 <= fresh {
+            continue;
+        }
+        let at = soldier.position;
+        let Some(giant) = nearest_in_reach(at, giants.iter().map(|g| (g.position, g.position)))
+        else {
+            continue;
+        };
+        // Over the shield and into the giant. A line that stops at its side is too short to see.
+        let height = settings.map.ground_height(at) + SOLDIER_HEIGHT;
+        gizmos.line(
+            Vec3::new(at.x, height, at.y),
+            Vec3::new(giant.x, height + STAB_RISE, giant.y),
+            Color::srgb(1.0, 0.95, 0.6),
         );
     }
 }
