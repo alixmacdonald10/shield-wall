@@ -34,9 +34,14 @@ pub fn nearest_standable(map: &TileMap, point: Vec2) -> Option<Vec2> {
 }
 
 /// Up to `count` places for soldiers around `centre`, nearest first, all on the same piece of ground.
-/// No place is on the `held` ground.
+/// A place is given only where `allowed` says so.
 #[must_use]
-pub fn spots(map: &TileMap, centre: Vec2, count: usize, held: &[Vec2]) -> Vec<Vec2> {
+pub fn spots(
+    map: &TileMap,
+    centre: Vec2,
+    count: usize,
+    allowed: impl Fn(Vec2) -> bool,
+) -> Vec<Vec2> {
     let Some(first) = nearest_standable(map, centre) else {
         return Vec::new();
     };
@@ -49,10 +54,7 @@ pub fn spots(map: &TileMap, centre: Vec2, count: usize, held: &[Vec2]) -> Vec<Ve
         && let Some((_, (x, y))) = open.pop()
     {
         let spot = place((x, y));
-        if held
-            .iter()
-            .all(|other| other.distance(spot) >= 2.0 * BODY_RADIUS)
-        {
+        if allowed(spot) {
             found.push(spot);
         }
         for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
@@ -124,14 +126,14 @@ mod tests {
         let map = TileMap::parse(rows).unwrap();
 
         assert_eq!(nearest_standable(&map, point), None);
-        assert_eq!(spots(&map, point, 3, &[]), []);
+        assert_eq!(spots(&map, point, 3, |_| true), []);
     }
 
     #[test]
     fn packs_a_group_around_the_point_on_one_side_of_the_water() {
         let centre = Vec2::new(-1.0, 0.0);
 
-        let found = spots(&split(), centre, 9, &[]);
+        let found = spots(&split(), centre, 9, |_| true);
 
         assert_eq!(found.len(), 9);
         assert_eq!(found[0], centre);
@@ -152,17 +154,17 @@ mod tests {
     ) {
         let map = TileMap::parse(rows).unwrap();
 
-        assert_eq!(spots(&map, Vec2::ZERO, count, &[]).len(), spots_found);
+        assert_eq!(spots(&map, Vec2::ZERO, count, |_| true).len(), spots_found);
     }
 
     #[test]
-    fn gives_no_spot_on_held_ground() {
+    fn gives_a_spot_only_where_allowed() {
         let map = TileMap::parse(&"..........\n".repeat(10)).unwrap();
 
-        let found = spots(&map, Vec2::ZERO, 5, &[Vec2::ZERO]);
+        let found = spots(&map, Vec2::ZERO, 5, |spot| spot.x > 0.0);
 
         assert_eq!(found.len(), 5);
-        assert!(found.iter().all(|spot| spot.length() > 0.6), "{found:?}");
+        assert!(found.iter().all(|spot| spot.x > 0.0), "{found:?}");
     }
 
     #[test]
@@ -206,7 +208,7 @@ mod tests {
         ) {
             let map = TileMap::parse(&rows).unwrap();
 
-            let found = spots(&map, Vec2::new(x, y), count, &[]);
+            let found = spots(&map, Vec2::new(x, y), count, |_| true);
 
             prop_assert!(found.len() <= count);
             for (place, spot) in found.iter().enumerate() {

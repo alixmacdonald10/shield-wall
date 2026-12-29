@@ -588,7 +588,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             Vec2::new(-15.0, -9.0),
-            &[],
+            |_| true,
         );
         for &micros in frames {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
@@ -645,7 +645,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             Vec2::new(18.0, -2.0),
-            &[],
+            |_| true,
         );
         for _ in 0..60 * 40 {
             app.update();
@@ -661,7 +661,7 @@ mod tests {
             &terrain,
             all.iter_mut().take(15).map(|soldier| &mut **soldier),
             Vec2::new(-3.0, 8.0),
-            &[],
+            |_| true,
         );
         let mut by_x = before.clone();
         by_x.sort_by(|a, b| b.x.total_cmp(&a.x));
@@ -817,7 +817,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             first.into(),
-            &[],
+            |_| true,
         );
         for _ in 0..frames_before_the_second_order {
             app.update();
@@ -829,7 +829,7 @@ mod tests {
             &terrain,
             all.iter_mut().take(15).map(|soldier| &mut **soldier),
             second.into(),
-            &[],
+            |_| true,
         );
 
         for _ in 0..60 * 60 {
@@ -860,7 +860,7 @@ mod tests {
             &terrain,
             chosen.iter_mut().map(|soldier| &mut **soldier),
             target,
-            &[],
+            |_| true,
         );
 
         for _ in 0..60 * 40 {

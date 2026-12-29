@@ -43,7 +43,7 @@ The demo works if:
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - From the front, a wall takes less damage and is harder to push back. Rows behind add to this.
 - A wall is weak from the sides and the rear.
-- A wall moves slowly. Select all of it and right-click to move it. It keeps its shape and facing. Draw a new line to turn or reshape it.
+- A wall moves slowly. Select all of it and right-click to move it. It keeps its shape and facing, and stays where it is if that shape cannot stand there. Draw a new line to turn or reshape it.
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
 - The rear row starts in the middle and works out to the ends. A wall with too few soldiers is open at the ends of that row.
 - Soldiers stay in a wall until the player takes them out. A move order to only some of a wall takes those soldiers out, and they push past the ones who stay.
