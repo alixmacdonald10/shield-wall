@@ -9,8 +9,8 @@ use bevy::{
 use crate::{
     map::TileMap,
     settings::Settings,
-    soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre, order_move},
-    wall::{InWall, StandingWalls, order_wall},
+    soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre},
+    wall::{InWall, StandingWalls, order_to_point, order_wall},
 };
 
 /// A press that moves less than this, in window pixels, is a click and not a drag.
@@ -158,7 +158,7 @@ fn under_pointer(
 }
 
 /// When the right button lifts, forms the selected soldiers into a wall on the drawn line. Without
-/// a line, sends them to the ground under the pointer, out of any wall.
+/// a line, sends them to the ground under the pointer.
 #[allow(clippy::too_many_arguments)] // A Bevy system takes one parameter for each thing it reads.
 pub fn order(
     mut commands: Commands,
@@ -188,17 +188,10 @@ pub fn order(
     else {
         return;
     };
-    for (id, ..) in &selected {
-        commands.entity(id).remove::<InWall>();
-    }
-    order_move(
-        &settings.map,
-        &settings.terrain,
-        selected
-            .iter_mut()
-            .map(|(_, soldier, _)| soldier.into_inner()),
-        target,
-    );
+    let soldiers = selected
+        .iter_mut()
+        .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
+    order_to_point(&mut commands, &settings, &standing, soldiers, target);
 }
 
 /// Where the pointer meets the ground, as (world X, world Z).
@@ -456,6 +449,30 @@ mod tests {
         frame(&mut app, target, MouseButton::Right, false);
 
         assert_eq!(in_wall(&app, soldiers), [false, true, true]);
+    }
+
+    #[test]
+    fn a_click_with_the_whole_wall_selected_moves_the_wall() {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        right_drag(
+            &mut app,
+            on_screen(Vec2::new(-1.0, -2.0), 0.0),
+            on_screen(Vec2::new(3.0, -2.0), 0.0),
+        );
+        let target = Vec2::new(1.0, 2.0);
+        let cursor = on_screen(target, 0.0);
+
+        frame(&mut app, cursor, MouseButton::Right, true);
+        frame(&mut app, cursor, MouseButton::Right, false);
+
+        assert_eq!(in_wall(&app, soldiers), [true; 3]);
+        let (start, end, facing) = front(&mut app).unwrap();
+        assert!(
+            start.midpoint(end).abs_diff_eq(target, 1e-3),
+            "{start} {end}"
+        );
+        assert!(facing.abs_diff_eq(Vec2::NEG_Y, 1e-3), "{facing}");
     }
 
     #[test]

@@ -26,6 +26,9 @@ const PUSH_TWIST: f32 = 0.35;
 const WALKER_SHARE: f32 = 1.6;
 /// The same for the first of two walkers. Two sides that give equal parts can hold each other for ever.
 const FIRST_WALKER_SHARE: f32 = 0.5;
+/// The same for a loose walker against a soldier in a wall. Wall soldiers walk back after a push, so
+/// a walker who gave way to them could be held against the wall for ever.
+const SHOVING_SHARE: f32 = 0.6;
 
 /// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
 pub struct MovementPlugin;
@@ -94,8 +97,8 @@ fn push_share(first_walks: bool, second_walks: bool) -> f32 {
 }
 
 /// Moves apart the soldiers that overlap. None of them is pushed into deep water.
-/// `walking` tells, for each soldier, if it has a route.
-pub fn push_apart(positions: &mut [Vec2], walking: &[bool], map: &TileMap) {
+/// `walking` tells, for each soldier, if it has a route, and `in_wall` if it is in a wall.
+pub fn push_apart(positions: &mut [Vec2], walking: &[bool], in_wall: &[bool], map: &TileMap) {
     let twist = Vec2::from_angle(PUSH_TWIST);
     for _ in 0..PUSH_PASSES {
         for first in 0..positions.len() {
@@ -107,7 +110,15 @@ pub fn push_apart(positions: &mut [Vec2], walking: &[bool], map: &TileMap) {
                 }
                 let away = gap.try_normalize().unwrap_or(Vec2::X);
                 let push = twist.rotate(away) * (overlap / 2.0);
-                let share = push_share(walking[first], walking[second]);
+                let shoves =
+                    |one: usize, other: usize| walking[one] && !in_wall[one] && in_wall[other];
+                let share = if shoves(first, second) {
+                    SHOVING_SHARE
+                } else if shoves(second, first) {
+                    2.0 - SHOVING_SHARE
+                } else {
+                    push_share(walking[first], walking[second])
+                };
                 positions[first] = slide(map, positions[first], positions[first] - push * share);
                 positions[second] = slide(
                     map,
@@ -184,7 +195,11 @@ fn march_step(
         .iter()
         .map(|(soldier, _)| !soldier.route.is_empty())
         .collect();
-    push_apart(&mut positions, &walking, &settings.map);
+    let in_wall: Vec<bool> = soldiers
+        .iter()
+        .map(|(_, member)| member.is_some())
+        .collect();
+    push_apart(&mut positions, &walking, &in_wall, &settings.map);
     for ((mut soldier, _), position) in soldiers.iter_mut().zip(positions) {
         soldier.position = position;
     }
@@ -326,25 +341,31 @@ mod tests {
     fn pushes_two_soldiers_apart(#[case] first: Vec2, #[case] second: Vec2) {
         let mut positions = [first, second];
 
-        push_apart(&mut positions, &[false; 2], &open_ground());
+        push_apart(&mut positions, &[false; 2], &[false; 2], &open_ground());
 
         assert!(positions[0].distance(positions[1]) > 2.0 * BODY_RADIUS - 0.01);
         assert!(positions[0] != first && positions[1] != second);
     }
 
     #[rstest]
-    #[case::both_stand([false, false], 0.5)]
-    #[case::the_first_walks([true, false], 0.8)]
-    #[case::the_second_walks([false, true], 0.2)]
-    #[case::both_walk([true, true], 0.25)]
-    fn a_walker_gives_way_more_than_a_standing_soldier(
+    #[case::both_stand([false, false], [false, false], 0.5)]
+    #[case::the_first_walks([true, false], [false, false], 0.8)]
+    #[case::the_second_walks([false, true], [false, false], 0.2)]
+    #[case::both_walk([true, true], [false, false], 0.25)]
+    #[case::a_loose_walker_shoves_past_a_wall([true, false], [false, true], 0.3)]
+    #[case::whichever_of_the_two_it_is([false, true], [true, false], 0.7)]
+    #[case::also_past_a_wall_soldier_on_the_way_back([true, true], [false, true], 0.3)]
+    #[case::a_walker_in_a_wall_shoves_no_one([true, false], [true, true], 0.8)]
+    #[case::a_loose_soldier_who_stands_shoves_no_one([false, false], [false, true], 0.5)]
+    fn how_much_of_a_push_each_soldier_takes(
         #[case] walking: [bool; 2],
+        #[case] in_wall: [bool; 2],
         #[case] part_of_the_first: f32,
     ) {
         let start = [Vec2::ZERO, Vec2::new(0.4, 0.0)];
         let mut positions = start;
 
-        push_apart(&mut positions, &walking, &open_ground());
+        push_apart(&mut positions, &walking, &in_wall, &open_ground());
 
         let moved = [0, 1].map(|soldier| positions[soldier].distance(start[soldier]));
         let part = moved[0] / (moved[0] + moved[1]);
@@ -356,7 +377,7 @@ mod tests {
         let mut positions = [Vec2::ZERO, Vec2::new(2.0 * BODY_RADIUS, 0.0)];
         let before = positions;
 
-        push_apart(&mut positions, &[false; 2], &open_ground());
+        push_apart(&mut positions, &[false; 2], &[false; 2], &open_ground());
 
         assert_eq!(positions, before);
     }
@@ -369,7 +390,7 @@ mod tests {
             let river = map(&"..~..\n".repeat(5));
             let mut positions: Vec<Vec2> = crowd.into_iter().map(Vec2::from).collect();
 
-            push_apart(&mut positions, &[false; 12], &river);
+            push_apart(&mut positions, &[false; 12], &[false; 12], &river);
 
             for position in positions {
                 prop_assert!(river.standable(position), "{}", position);
@@ -388,7 +409,7 @@ mod tests {
                 walk(soldier, &ground, &TERRAIN, 3.0, FRAME);
             }
             let mut positions = soldiers.each_ref().map(|soldier| soldier.position);
-            push_apart(&mut positions, &[true; 2], &ground);
+            push_apart(&mut positions, &[true; 2], &[false; 2], &ground);
             for (soldier, position) in soldiers.iter_mut().zip(positions) {
                 soldier.position = position;
             }
@@ -490,6 +511,7 @@ mod tests {
             )));
         let places = [0, 1].map(|rank| Place {
             rank,
+            file: 0,
             position: Vec2::new(0.0, rank.into()),
         });
         let wall = app
@@ -521,7 +543,7 @@ mod tests {
         let edge = Vec2::new(-0.81, 0.1);
         let mut positions = [Vec2::new(-1.1, -0.1), edge];
 
-        push_apart(&mut positions, &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].y > edge.y + 0.1, "{}", positions[1]);
@@ -566,6 +588,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             Vec2::new(-15.0, -9.0),
+            &[],
         );
         for &micros in frames {
             app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
@@ -604,7 +627,7 @@ mod tests {
         // The second soldier already hangs over the water, and every way the push goes is wet.
         let mut positions = [Vec2::new(-0.8, 0.1), Vec2::new(-0.6, 0.1)];
 
-        push_apart(&mut positions, &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
 
         assert!(river.walkable(positions[1]), "{}", positions[1]);
     }
@@ -622,6 +645,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             Vec2::new(18.0, -2.0),
+            &[],
         );
         for _ in 0..60 * 40 {
             app.update();
@@ -637,6 +661,7 @@ mod tests {
             &terrain,
             all.iter_mut().take(15).map(|soldier| &mut **soldier),
             Vec2::new(-3.0, 8.0),
+            &[],
         );
         let mut by_x = before.clone();
         by_x.sort_by(|a, b| b.x.total_cmp(&a.x));
@@ -764,7 +789,7 @@ mod tests {
         let edge = Vec2::new(0.1, 0.19);
         let mut positions = [Vec2::new(-0.1, -0.11), edge];
 
-        push_apart(&mut positions, &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].x > edge.x + 0.02, "{}", positions[1]);
@@ -792,6 +817,7 @@ mod tests {
             &terrain,
             all.iter_mut().map(|soldier| &mut **soldier),
             first.into(),
+            &[],
         );
         for _ in 0..frames_before_the_second_order {
             app.update();
@@ -803,6 +829,7 @@ mod tests {
             &terrain,
             all.iter_mut().take(15).map(|soldier| &mut **soldier),
             second.into(),
+            &[],
         );
 
         for _ in 0..60 * 60 {
@@ -833,6 +860,7 @@ mod tests {
             &terrain,
             chosen.iter_mut().map(|soldier| &mut **soldier),
             target,
+            &[],
         );
 
         for _ in 0..60 * 40 {
