@@ -118,11 +118,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        attack::order_attack,
+        attack::{Following, order_attack},
         giant::spawn_giants,
         movement::MovementPlugin,
         soldier::spawn_warband,
-        wall::{InWall, StandingWalls, order_wall},
+        wall::{InWall, StandingWalls, Wall, order_wall},
     };
 
     #[rstest]
@@ -280,6 +280,61 @@ mod tests {
             .query_filtered::<Entity, With<Giant>>()
             .iter(app.world())
             .collect()
+    }
+
+    // The giant walks at the wall while the wall walks at it, so the two meet on open ground.
+    #[test]
+    fn a_wall_does_not_turn_its_back_on_a_giant_that_comes_to_meet_it() {
+        let mut app = battle();
+        let ids = soldiers(&mut app);
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    let (from, to) = (Vec2::new(-3.0, 8.0), Vec2::new(3.0, 8.0));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+        run(&mut app, 8);
+        let mut targets = giants(&mut app);
+        targets.sort_by(|&a, &b| {
+            let x = |id| app.world().get::<Giant>(id).unwrap().position.x;
+            x(a).total_cmp(&x(b))
+        });
+        let middle = targets[1];
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    order_attack(&mut commands, &standing, ordered, middle);
+                },
+            )
+            .unwrap();
+        assert!(ids.len() > 1);
+
+        // Long enough for the two to meet and to fight.
+        for step in 0..150 {
+            app.update();
+            let facings: Vec<Vec2> = app
+                .world_mut()
+                .query_filtered::<&Wall, With<Following>>()
+                .iter(app.world())
+                .map(|wall| wall.front.facing())
+                .collect();
+            for facing in facings {
+                assert!(facing.y < 0.0, "step {step}: {facing}");
+            }
+        }
     }
 
     /// Sends the soldiers against the giant in the middle, then against each one that is left.
