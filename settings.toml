@@ -17,6 +17,10 @@ speed = 3.0                 # tiles each second on grass, at most 20
 bog_speed = 0.4
 crossing_speed = 0.6
 
+[wall]
+spacing = 0.65              # tiles between soldiers in a wall, 0.6 (shields touching) to 2
+speed = 1.5                 # tiles each second on grass, at most the warband speed
+
 [map]
 # One character for each tile: . grass, b bog, ~ deep water, = crossing.
 # The giants start at the top, the warband at the bottom.

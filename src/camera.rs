@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     use crate::{
         map::TileMap,
-        settings::{TerrainSettings, WarbandSettings},
+        settings::{TerrainSettings, WallSettings, WarbandSettings},
     };
 
     const SETTINGS: CameraSettings = CameraSettings {
@@ -216,6 +216,10 @@ mod tests {
                 terrain: TerrainSettings {
                     bog_speed: 1.0,
                     crossing_speed: 1.0,
+                },
+                wall: WallSettings {
+                    spacing: 1.0,
+                    speed: 1.0,
                 },
                 map: TileMap::parse(&rows).unwrap(),
             })

@@ -37,13 +37,23 @@ The demo works if:
 ## Shield wall
 
 - Select soldiers and right-drag a line. An arrow shows which way the wall faces.
+- A wall needs at least two soldiers. A right-drag with one selected moves them instead. A wall that is down to one soldier breaks up.
+- X takes the selected soldiers out of their wall and stops them where they are, on the move too. Select all of a wall to cancel it.
+- The wall leaves a gap where a soldier stands who has left it, and no one closes up through them. It closes up when they walk off. A soldier who stops on another's place, while the wall is still forming, can still be pushed aside.
+- The drag direction sets the facing. A line drawn from left to right faces up the screen.
+- A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - From the front, a wall takes less damage and is harder to push back. Rows behind add to this.
 - A wall is weak from the sides and the rear.
-- A wall moves slowly. To move it, draw a new line.
+- A wall moves slowly. Select all of it and right-click to move it. It keeps its width and facing. Where water or another wall is in the way it squeezes in, and those who do not fit stand in rows behind. Draw a new line to turn or reshape it.
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
-- A move order takes a soldier out of the wall until the player draws a new wall.
+- The rear row starts in the middle and works out to the ends. A wall with too few soldiers is open at the ends of that row.
+- Soldiers stay in a wall until the player takes them out. A move order to only some of a wall takes those soldiers out, and they push past the ones who stay.
+- Soldiers sent along with a moving wall walk at its pace and gather behind it.
+- Walls that move together keep their arrangement. When one of them cannot fit, none moves.
+- A new wall leaves alone the ground that another wall stands on or steps up through. Its soldiers go further back.
+- A soldier who cannot get to their place stops after 10 seconds.
 
 ## Giants
 
@@ -70,6 +80,7 @@ The demo works if:
 | Left-click or drag    | Select              |
 | Right-click           | Move or attack      |
 | Right-drag            | Draw a wall         |
+| X                     | Leave the wall      |
 | W, A, S, D            | Move the camera     |
 | Q, E                  | Turn the camera     |
 | Mouse wheel           | Zoom                |

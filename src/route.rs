@@ -15,6 +15,8 @@ use crate::{
 const TIME_SLACK: f32 = 0.01;
 
 /// The points that take a soldier from `from` to `to` in the least time, or `None` when there is no way.
+// TODO: path soldiers round shield walls. The route sees only the ground, so a soldier heads straight
+// at a wall and tries to walk through it.
 #[must_use]
 pub fn plan(
     map: &TileMap,

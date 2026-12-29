@@ -55,7 +55,7 @@ pub fn spawn_warband(
     let map = &settings.map;
     let start = Vec2::new(0.0, map.half_extent().y - START_FROM_EDGE);
     let wanted = usize::from(settings.warband.soldiers);
-    let places = spots(map, start, wanted);
+    let places = spots(map, start, wanted, |_| true);
     if places.len() < wanted {
         warn!(
             wanted,
@@ -68,16 +68,18 @@ pub fn spawn_warband(
     }
 }
 
-/// Gives each soldier a place near `target` and a route to it. A soldier with no way there stops.
+/// Gives each soldier a place near `target`, where `allowed` says so, and a route to it.
+/// A soldier with no way there stops.
 pub fn order_move<'a>(
     map: &TileMap,
     terrain: &TerrainSettings,
     soldiers: impl IntoIterator<Item = &'a mut Soldier>,
     target: Vec2,
+    allowed: impl Fn(Vec2) -> bool,
 ) {
     let soldiers: Vec<&mut Soldier> = soldiers.into_iter().collect();
     let positions: Vec<Vec2> = soldiers.iter().map(|soldier| soldier.position).collect();
-    let places = assign(&positions, spots(map, target, soldiers.len()));
+    let places = assign(&positions, spots(map, target, soldiers.len(), allowed));
     for (soldier, place) in soldiers.into_iter().zip(places) {
         soldier.route = place
             .and_then(|place| plan(map, terrain, soldier.position, place))
@@ -141,6 +143,7 @@ mod tests {
             &settings.terrain,
             [&mut first, &mut second],
             target,
+            |_| true,
         );
 
         let ends = [first.route.back().unwrap(), second.route.back().unwrap()];
@@ -161,7 +164,13 @@ mod tests {
             soldier
         });
 
-        order_move(&settings.map, &settings.terrain, &mut soldiers, Vec2::ZERO);
+        order_move(
+            &settings.map,
+            &settings.terrain,
+            &mut soldiers,
+            Vec2::ZERO,
+            |_| true,
+        );
 
         let routes = soldiers.map(|soldier| soldier.route);
         assert_eq!(routes.iter().filter(|route| route.is_empty()).count(), 1);
@@ -182,6 +191,7 @@ mod tests {
             &settings.terrain,
             [&mut soldier],
             Vec2::new(0.0, 1.0),
+            |_| true,
         );
 
         assert_eq!(soldier.route.len(), 0);
