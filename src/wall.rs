@@ -597,7 +597,20 @@ fn centre_last_rank(places: &[Place], files: u16, blocked: &[usize], taken: &mut
         .filter(|place| taken.contains(place) || !blocked.contains(place))
         .collect();
     free.sort_by_key(|&place| file(place));
-    let nearest_the_middle = free.windows(soldiers.len()).min_by_key(|run| {
+    // A walk along the row that goes through a loose soldier would shove them.
+    let passes = |soldier: usize, place: usize| {
+        let (from, to) = (file(taken[soldier]), file(place));
+        blocked.iter().any(|&other| {
+            places[other].rank == rank && from.min(to) < file(other) && file(other) < from.max(to)
+        })
+    };
+    let runs = free.windows(soldiers.len()).filter(|run| {
+        !soldiers
+            .iter()
+            .zip(*run)
+            .any(|(&soldier, &place)| passes(soldier, place))
+    });
+    let nearest_the_middle = runs.min_by_key(|run| {
         let ends = i32::from(file(run[0])) + i32::from(file(run[run.len() - 1]));
         let walk: u32 = soldiers
             .iter()
@@ -1684,6 +1697,107 @@ mod tests {
         app.world_mut().run_system_once(close_ranks).unwrap();
 
         assert_eq!(in_wall(&app, rear).unwrap().place, ends_at);
+    }
+
+    // One rank of two soldiers. Re-centring must not take either of them through the loose one.
+    #[rstest]
+    #[case::the_middle_is_past_them(5, 2, [0, 1], [0, 1])]
+    #[case::the_middle_is_past_them_the_other_way(5, 2, [3, 4], [3, 4])]
+    #[case::the_middle_is_on_this_side(7, 6, [0, 1], [2, 3])]
+    #[case::one_stands_where_a_soldier_starts_from(5, 0, [0, 1], [1, 2])]
+    #[case::the_same_at_the_other_end(5, 4, [3, 4], [2, 3])]
+    fn a_rank_does_not_close_up_through_a_loose_soldier(
+        #[case] files: u16,
+        #[case] loose: u16,
+        #[case] starts_at: [usize; 2],
+        #[case] ends_at: [usize; 2],
+    ) {
+        let mut app = app(open_ground());
+        let at = |file: u16| Vec2::new(file.into(), 0.0);
+        let places: Vec<Place> = (0..files)
+            .map(|file| Place {
+                rank: 0,
+                file,
+                position: at(file),
+            })
+            .collect();
+        let wall = app
+            .world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, at(files - 1), files.into(), 1.0).unwrap(),
+                places: places.clone(),
+            })
+            .id();
+        let ids = starts_at.map(|place| join(&mut app, places[place].position, wall, place));
+        app.world_mut().spawn(Soldier::at(at(loose)));
+
+        app.world_mut().run_system_once(close_ranks).unwrap();
+
+        assert_eq!(ids.map(|id| in_wall(&app, id).unwrap().place), ends_at);
+    }
+
+    // Only a loose soldier in the row itself is in the way of it.
+    #[test]
+    fn a_loose_soldier_in_front_does_not_stop_the_rear_row_closing_up() {
+        let mut app = app(open_ground());
+        let places: Vec<Place> = [0, 1]
+            .into_iter()
+            .flat_map(|rank| {
+                (0..5_u16).map(move |file| Place {
+                    rank,
+                    file,
+                    position: Vec2::new(file.into(), rank.into()),
+                })
+            })
+            .collect();
+        let wall = app
+            .world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, Vec2::X * 4.0, 5, 1.0).unwrap(),
+                places: places.clone(),
+            })
+            .id();
+        for place in [0, 2, 3, 4] {
+            join(&mut app, places[place].position, wall, place);
+        }
+        let rear = join(&mut app, places[5].position, wall, 5);
+        app.world_mut().spawn(Soldier::at(places[1].position));
+
+        app.world_mut().run_system_once(close_ranks).unwrap();
+
+        assert_eq!(in_wall(&app, rear).unwrap().place, 7);
+    }
+
+    // One rank. The one beside the middle stops, and everyone on one side of them is sent away.
+    #[rstest]
+    #[case::ten(10)]
+    #[case::twenty(20)]
+    fn a_row_that_loses_one_end_does_not_shove_the_stopped_soldier(#[case] size: usize) {
+        let mut app = battlefield();
+        let ids = soldier_ids(&mut app);
+        draw_some(&mut app, &ids[..size], [-6.2, 6.0, 6.2, 6.0]);
+        run(&mut app, 40);
+        let file = |app: &App, id: Entity| {
+            let member = in_wall(app, id).unwrap();
+            usize::from(app.world().get::<Wall>(member.wall).unwrap().places[member.place].file)
+        };
+        let stopped = *ids[..size]
+            .iter()
+            .find(|&&id| file(&app, id) == size / 2)
+            .unwrap();
+        let sent: Vec<Entity> = ids[..size]
+            .iter()
+            .copied()
+            .filter(|&id| file(&app, id) > size / 2)
+            .collect();
+        let stood = position(&app, stopped);
+
+        app.world_mut().entity_mut(stopped).remove::<InWall>();
+        send(&mut app, &sent, Vec2::new(5.0, 11.0));
+        run(&mut app, 10);
+
+        let now = position(&app, stopped);
+        assert!(now.distance(stood) < 0.05, "{stood} -> {now}");
     }
 
     #[rstest]
