@@ -117,10 +117,15 @@ pub fn wake_giants(
     if !disturbed {
         return;
     }
+    let mut woken = 0;
     for mut giant in &mut giants {
         if giant.act == Act::Asleep {
             giant.act = Act::Walking { look_in: 0.0 };
+            woken += 1;
         }
+    }
+    if woken > 0 {
+        info!(giants = woken, "the giants wake");
     }
 }
 

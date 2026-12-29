@@ -80,15 +80,9 @@ fn main() -> AppExit {
                     map_view::spawn_map.run_if(resource_changed::<Settings>),
                     soldier::spawn_warband.run_if(resource_changed::<Settings>),
                     giant::spawn_giants.run_if(resource_changed::<Settings>),
-                ),
-                (
-                    camera::control_camera,
-                    control::track_drag,
-                    control::track_right_drag,
-                    control::select,
-                    control::cancel,
-                    control::order,
-                ),
+                )
+                    .chain(),
+                (camera::control_camera, control::input_systems()).chain(),
                 (
                     soldier_view::dress_soldiers,
                     soldier_view::place_soldiers,
@@ -101,7 +95,8 @@ fn main() -> AppExit {
                     battle_view::show_outcome,
                     wall_view::show_walls,
                     soldier_view::show_drag_box,
-                ),
+                )
+                    .chain(),
             )
                 .chain(),
         )

@@ -89,6 +89,36 @@ impl Front {
         }
     }
 
+    /// The fronts as one line with its middle at `centre`, facing `facing`, a unit vector. They
+    /// stand side by side in the given order, from the start of the line.
+    #[must_use]
+    pub fn in_line(fronts: &[Front], centre: Vec2, facing: Vec2) -> Vec<Front> {
+        let along = facing.perp();
+        // Each front takes its own width, and one gap to the next one.
+        let width = |front: &Front| f32::from(front.files) * front.spacing;
+        let mut taken = -fronts.iter().map(width).sum::<f32>() / 2.0;
+        fronts
+            .iter()
+            .map(|front| {
+                let middle = centre + along * (taken + width(front) / 2.0);
+                taken += width(front);
+                front.turned_to(middle, facing)
+            })
+            .collect()
+    }
+
+    /// The middle of fronts that stand in one line. A wide front counts for more, so that the fronts
+    /// of `in_line` give back its `centre`.
+    #[must_use]
+    pub fn centre_of(fronts: &[Front]) -> Vec2 {
+        let files: f32 = fronts.iter().map(|front| f32::from(front.files)).sum();
+        fronts
+            .iter()
+            .map(|front| front.middle() * f32::from(front.files))
+            .sum::<Vec2>()
+            / files
+    }
+
     /// The same front, `offset` away.
     #[must_use]
     pub fn moved_by(&self, offset: Vec2) -> Self {
@@ -734,6 +764,24 @@ mod tests {
         assert_near(turned.facing(), facing);
         assert_near(turned.middle(), Vec2::new(2.0, 1.0));
         assert!((turned.start().distance(turned.end()) - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fronts_in_one_line_stand_side_by_side_around_its_centre() {
+        // Three files and five files, one tile apart.
+        let narrow = Front::new(Vec2::ZERO, Vec2::X * 2.0, 3, 1.0).unwrap();
+        let wide = Front::new(Vec2::ZERO, Vec2::X * 4.0, 5, 1.0).unwrap();
+        let centre = Vec2::new(2.0, 1.0);
+
+        // Facing up the screen, so the line runs to the right.
+        let line = Front::in_line(&[narrow, wide], centre, Vec2::NEG_Y);
+
+        let ends: Vec<(Vec2, Vec2)> = line.iter().map(|f| (f.start(), f.end())).collect();
+        assert_near(ends[0].0, Vec2::new(-1.5, 1.0));
+        assert_near(ends[0].1, Vec2::new(0.5, 1.0));
+        assert_near(ends[1].0, Vec2::new(1.5, 1.0));
+        assert_near(ends[1].1, Vec2::new(5.5, 1.0));
+        assert_near(Front::centre_of(&line), centre);
     }
 
     #[test]

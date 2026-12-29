@@ -47,7 +47,7 @@ The demo works if:
 - A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
-- Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers can reach it.
+- Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers, on their place, can reach it. Walls that attack the same giant stand side by side in one line, in the order that they stood, so a wall behind another comes up beside it.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
 - From the front, a wall takes less damage. Rows behind add to this.
 - A wall of two ranks or more is braced: a swing knocks no one in it back. A wall of one rank is not.

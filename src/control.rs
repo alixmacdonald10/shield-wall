@@ -1,6 +1,7 @@
 //! The mouse and the cancel key: left selects, right moves, attacks or draws a shield wall, X stops.
 
 use bevy::{
+    ecs::{schedule::ScheduleConfigs, system::ScheduleSystem},
     prelude::*,
     shape::{Aabb3d, RayCast3d},
     window::PrimaryWindow,
@@ -47,6 +48,12 @@ impl RightDrag {
     pub fn line(&self) -> Option<(Vec2, Vec2)> {
         self.line
     }
+}
+
+/// The mouse and key systems of each frame, in the order that they need: a tap is a press and a
+/// release in one frame, so the press is read first.
+pub fn input_systems() -> ScheduleConfigs<ScheduleSystem> {
+    (track_drag, track_right_drag, select, cancel, order).chain()
 }
 
 /// Follows the right press and the pointer.
@@ -314,10 +321,7 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<Drag>()
             .init_resource::<RightDrag>()
-            .add_systems(
-                Update,
-                (track_drag, track_right_drag, select, cancel, order).chain(),
-            );
+            .add_systems(Update, input_systems());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn(test_camera());
         let soldiers = positions.map(|position| app.world_mut().spawn(Soldier::at(position)).id());
@@ -743,6 +747,31 @@ mod tests {
 
         assert_eq!(attacks(&app, soldiers), [false; 3]);
         assert_eq!(moving(&app, soldiers), [false; 3]);
+    }
+
+    #[rstest]
+    #[case::right(MouseButton::Right)]
+    #[case::left(MouseButton::Left)]
+    fn a_tap_that_starts_and_ends_in_one_frame_leaves_no_drag_behind(#[case] button: MouseButton) {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        point_at(&mut app, on_screen(Vec2::new(1.0, 3.0), 0.0));
+        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        mouse.clear();
+        mouse.press(button);
+        mouse.release(button);
+        app.update();
+
+        // The pointer moves on with no button down.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        point_at(&mut app, on_screen(Vec2::new(-2.0, 3.0), 0.0));
+        app.update();
+
+        assert_eq!(app.world().resource::<RightDrag>().line(), None);
+        assert_eq!(app.world().resource::<Drag>().area(), None);
+        assert_eq!(in_wall(&app, soldiers), [false; 3]);
     }
 
     #[test]

@@ -194,6 +194,9 @@ pub fn show_outcome(
         *visibility = Visibility::Hidden;
         return;
     };
+    if *visibility == Visibility::Hidden {
+        info!(outcome = ?ended, "the battle ends");
+    }
     let title = match ended {
         Outcome::Victory => "Victory",
         Outcome::Defeat => "Defeat",

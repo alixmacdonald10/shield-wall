@@ -321,6 +321,46 @@ mod tests {
         assert_eq!(charge(&mut app, count), Some(ends));
     }
 
+    // 15 seconds of battle, from the charge to the first dead.
+    fn health_left(frame_millis: u64) -> Vec<f32> {
+        let mut app = battle();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            frame_millis,
+        )));
+        let target = giants(&mut app)[1];
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
+                    order_attack(&mut commands, &standing, ordered, target);
+                },
+            )
+            .unwrap();
+        for _ in 0..15_040 / frame_millis {
+            app.update();
+        }
+        let mut left: Vec<f32> = app
+            .world_mut()
+            .query::<&Health>()
+            .iter(app.world())
+            .map(|health| health.left)
+            .collect();
+        left.sort_by(f32::total_cmp);
+        left
+    }
+
+    #[test]
+    fn the_frame_rate_does_not_change_a_battle() {
+        let fine = health_left(8);
+
+        assert!(fine.iter().any(|&left| left < 100.0), "no one was hit");
+        assert_eq!(health_left(47), fine);
+    }
+
     #[test]
     fn a_wall_that_loses_soldiers_fills_their_places() {
         let mut app = battle();
