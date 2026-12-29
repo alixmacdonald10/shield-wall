@@ -146,8 +146,10 @@ impl StandingWalls<'_, '_> {
                 .filter(|(soldier, member)| member.wall == id && !leaving.contains(soldier))
                 .map(|(_, member)| member.place)
                 .collect();
+            let deepest = taken.iter().map(|&place| wall.places[place].rank).max();
             fill_gaps(&wall.places, &mut taken);
-            // The whole of each column that keeps a soldier, because soldiers step up through it.
+            // Each column that keeps a soldier, back to the rearmost rank that a soldier stands in now.
+            // A soldier who steps up walks through that ground.
             let along = wall.front.along;
             let columns = wall.places.iter().filter(|other| {
                 taken.iter().any(|&place| {
@@ -157,7 +159,11 @@ impl StandingWalls<'_, '_> {
                         < 0.1
                 })
             });
-            held.extend(columns.map(|other| other.position));
+            held.extend(
+                columns
+                    .filter(|other| Some(other.rank) <= deepest)
+                    .map(|other| other.position),
+            );
         }
         held
     }
@@ -936,13 +942,38 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn the_ground_behind_a_held_place_is_held_too() {
+    #[rstest]
+    #[case::a_front_soldier_needs_no_ground_behind(Vec2::ZERO, 0, &[Vec2::ZERO])]
+    #[case::a_rear_soldier_steps_up_through_it(Vec2::Y, 1, &[Vec2::ZERO, Vec2::Y])]
+    fn the_ground_is_held_as_far_back_as_the_soldiers_stand(
+        #[case] position: Vec2,
+        #[case] place: usize,
+        #[case] held: &[Vec2],
+    ) {
         let mut app = app(open_ground());
         let wall = two_deep(&mut app);
-        join(&mut app, Vec2::ZERO, wall, 0);
+        join(&mut app, position, wall, place);
 
-        assert_eq!(held_without(&mut app, vec![]), [Vec2::ZERO, Vec2::Y]);
+        assert_eq!(held_without(&mut app, vec![]), held);
+    }
+
+    #[test]
+    fn the_back_ranks_redrawn_where_they_stand_do_not_move_back() {
+        let mut app = battlefield();
+        draw(&mut app, Vec2::new(-4.0, 6.0), Vec2::new(4.0, 6.0));
+        run(&mut app, 60);
+        let mut back = soldier_ids(&mut app);
+        back.retain(|&id| soldier(&app, id).position.y > 6.3);
+
+        draw_some(&mut app, &back, [-4.0, 6.65, 4.0, 6.65]);
+        run(&mut app, 60);
+
+        assert_eq!(walking(&mut app), 0);
+        let rearmost = back
+            .iter()
+            .map(|&id| soldier(&app, id).position.y)
+            .fold(f32::MIN, f32::max);
+        assert!(rearmost < 7.5, "{rearmost}");
     }
 
     #[test]
