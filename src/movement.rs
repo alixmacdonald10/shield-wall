@@ -12,6 +12,7 @@ use crate::{
 /// A soldier this close to a corner goes on to the next point, when it can see it.
 // shortcut: tuned until no order in a few thousand jammed, not proven. Add a give-way rule if play finds a jam.
 const PASS_DISTANCE: f32 = 4.0 * BODY_RADIUS;
+const STEPS_PER_SECOND: f64 = 60.0;
 /// The furthest that a soldier walks before the next push, so that none steps past another.
 const MAX_STEP: f32 = BODY_RADIUS / 2.0;
 /// A soldier beside its spot that walks less than this part of a full step gives up the last of it.
@@ -20,6 +21,10 @@ const SETTLE_PROGRESS: f32 = 0.1;
 const PUSH_PASSES: usize = 4;
 /// Turns each push, in radians, so that soldiers that meet head on slide past each other.
 const PUSH_TWIST: f32 = 0.35;
+/// The part of a push that a walker takes from a standing soldier. An equal part is 1.0, of 2.0.
+const WALKER_SHARE: f32 = 1.6;
+/// The same for the first of two walkers. Two sides that give equal parts can hold each other for ever.
+const FIRST_WALKER_SHARE: f32 = 0.5;
 
 /// Moves a soldier along its route for `seconds`. `speed` is in tiles each second on grass.
 pub fn walk(
@@ -64,8 +69,19 @@ pub fn walk(
     }
 }
 
+/// The part of a push that the first of two soldiers takes, out of 2.0.
+fn push_share(first_walks: bool, second_walks: bool) -> f32 {
+    match (first_walks, second_walks) {
+        (true, false) => WALKER_SHARE,
+        (false, true) => 2.0 - WALKER_SHARE,
+        (true, true) => FIRST_WALKER_SHARE,
+        (false, false) => 1.0,
+    }
+}
+
 /// Moves apart the soldiers that overlap. None of them is pushed into deep water.
-pub fn push_apart(positions: &mut [Vec2], map: &TileMap) {
+/// `walking` tells, for each soldier, if it has a route.
+pub fn push_apart(positions: &mut [Vec2], walking: &[bool], map: &TileMap) {
     let twist = Vec2::from_angle(PUSH_TWIST);
     for _ in 0..PUSH_PASSES {
         for first in 0..positions.len() {
@@ -77,10 +93,25 @@ pub fn push_apart(positions: &mut [Vec2], map: &TileMap) {
                 }
                 let away = gap.try_normalize().unwrap_or(Vec2::X);
                 let push = twist.rotate(away) * (overlap / 2.0);
-                positions[first] = slide(map, positions[first], positions[first] - push);
-                positions[second] = slide(map, positions[second], positions[second] + push);
+                let share = push_share(walking[first], walking[second]);
+                positions[first] = slide(map, positions[first], positions[first] - push * share);
+                positions[second] = slide(
+                    map,
+                    positions[second],
+                    positions[second] + push * (2.0 - share),
+                );
             }
         }
+    }
+}
+
+/// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
+pub struct MovementPlugin;
+
+impl Plugin for MovementPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Time::<Fixed>::from_hz(STEPS_PER_SECOND))
+            .add_systems(FixedUpdate, march);
     }
 }
 
@@ -93,7 +124,7 @@ pub fn march(time: Res<Time>, settings: Res<Settings>, mut soldiers: Query<&mut 
         march_step(&settings, &mut soldiers, seconds);
         left -= seconds;
     }
-    // Judged on the whole frame, because the last step of a frame can be too short to measure.
+    // Judged on the whole step, because its last part can be too short to measure.
     for (mut soldier, was) in soldiers.iter_mut().zip(before) {
         let ground = settings.terrain.speed_at(&settings.map, soldier.position);
         let full_step = settings.warband.speed * ground * time.delta_secs();
@@ -131,7 +162,11 @@ fn march_step(settings: &Settings, soldiers: &mut Query<&mut Soldier>, seconds: 
         );
     }
     let mut positions: Vec<Vec2> = soldiers.iter().map(|soldier| soldier.position).collect();
-    push_apart(&mut positions, &settings.map);
+    let walking: Vec<bool> = soldiers
+        .iter()
+        .map(|soldier| !soldier.route.is_empty())
+        .collect();
+    push_apart(&mut positions, &walking, &settings.map);
     for (mut soldier, position) in soldiers.iter_mut().zip(positions) {
         soldier.position = position;
     }
@@ -149,6 +184,7 @@ fn slide(map: &TileMap, from: Vec2, to: Vec2) -> Vec2 {
 mod tests {
     use std::time::Duration;
 
+    use bevy::time::TimeUpdateStrategy;
     use proptest::prelude::*;
     use rstest::rstest;
 
@@ -260,10 +296,29 @@ mod tests {
     fn pushes_two_soldiers_apart(#[case] first: Vec2, #[case] second: Vec2) {
         let mut positions = [first, second];
 
-        push_apart(&mut positions, &open_ground());
+        push_apart(&mut positions, &[false; 2], &open_ground());
 
         assert!(positions[0].distance(positions[1]) > 2.0 * BODY_RADIUS - 0.01);
         assert!(positions[0] != first && positions[1] != second);
+    }
+
+    #[rstest]
+    #[case::both_stand([false, false], 0.5)]
+    #[case::the_first_walks([true, false], 0.8)]
+    #[case::the_second_walks([false, true], 0.2)]
+    #[case::both_walk([true, true], 0.25)]
+    fn a_walker_gives_way_more_than_a_standing_soldier(
+        #[case] walking: [bool; 2],
+        #[case] part_of_the_first: f32,
+    ) {
+        let start = [Vec2::ZERO, Vec2::new(0.4, 0.0)];
+        let mut positions = start;
+
+        push_apart(&mut positions, &walking, &open_ground());
+
+        let moved = [0, 1].map(|soldier| positions[soldier].distance(start[soldier]));
+        let part = moved[0] / (moved[0] + moved[1]);
+        assert!((part - part_of_the_first).abs() < 1e-3, "{part}");
     }
 
     #[test]
@@ -271,7 +326,7 @@ mod tests {
         let mut positions = [Vec2::ZERO, Vec2::new(2.0 * BODY_RADIUS, 0.0)];
         let before = positions;
 
-        push_apart(&mut positions, &open_ground());
+        push_apart(&mut positions, &[false; 2], &open_ground());
 
         assert_eq!(positions, before);
     }
@@ -284,7 +339,7 @@ mod tests {
             let river = map(&"..~..\n".repeat(5));
             let mut positions: Vec<Vec2> = crowd.into_iter().map(Vec2::from).collect();
 
-            push_apart(&mut positions, &river);
+            push_apart(&mut positions, &[false; 12], &river);
 
             for position in positions {
                 prop_assert!(river.standable(position), "{}", position);
@@ -303,7 +358,7 @@ mod tests {
                 walk(soldier, &ground, &TERRAIN, 3.0, FRAME);
             }
             let mut positions = soldiers.each_ref().map(|soldier| soldier.position);
-            push_apart(&mut positions, &ground);
+            push_apart(&mut positions, &[true; 2], &ground);
             for (soldier, position) in soldiers.iter_mut().zip(positions) {
                 soldier.position = position;
             }
@@ -348,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_frame_does_not_let_a_soldier_walk_through_another() {
+    fn a_long_step_does_not_let_a_soldier_walk_through_another() {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
         settings.warband.soldiers = 1;
         settings.map = open_ground();
@@ -384,7 +439,7 @@ mod tests {
         let edge = Vec2::new(-0.81, 0.1);
         let mut positions = [Vec2::new(-1.1, -0.1), edge];
 
-        push_apart(&mut positions, &river);
+        push_apart(&mut positions, &[false; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].y > edge.y + 0.1, "{}", positions[1]);
@@ -410,6 +465,111 @@ mod tests {
         settle(&mut soldier, was, 1.0);
 
         assert_eq!(soldier.route.len(), points_left);
+    }
+
+    /// Where the warband is after an order and frames of the given lengths, in microseconds.
+    fn after_frames(frames: &[u64]) -> Vec<Vec2> {
+        let settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        let (map, terrain) = (settings.map.clone(), settings.terrain.clone());
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, MovementPlugin))
+            .insert_resource(settings)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .add_systems(Startup, spawn_warband);
+        app.update();
+        let mut soldiers = app.world_mut().query::<&mut Soldier>();
+        let mut all: Vec<_> = soldiers.iter_mut(app.world_mut()).collect();
+        order_move(
+            &map,
+            &terrain,
+            all.iter_mut().map(|soldier| &mut **soldier),
+            Vec2::new(-15.0, -9.0),
+        );
+        for &micros in frames {
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(
+                micros,
+            )));
+            app.update();
+        }
+        soldiers
+            .iter(app.world())
+            .map(|soldier| soldier.position)
+            .collect()
+    }
+
+    #[test]
+    fn moves_in_sixty_steps_a_second() {
+        let mut app = App::new();
+
+        app.add_plugins(MovementPlugin);
+
+        let step = app.world().resource::<Time<Fixed>>().timestep();
+        assert_eq!(step, Duration::from_secs_f64(1.0 / 60.0));
+    }
+
+    // Each list is 3.008 seconds, which ends well inside a step.
+    #[rstest]
+    #[case::fast_screen(&[8_000; 376])]
+    #[case::slow_screen(&[47_000; 64])]
+    #[case::uneven_frames(&[5_000, 11_000].repeat(188))]
+    fn the_frame_rate_does_not_change_where_soldiers_go(#[case] frames: &[u64]) {
+        assert_eq!(after_frames(frames), after_frames(&[16_000; 188]));
+    }
+
+    #[test]
+    fn a_soldier_over_the_edge_is_never_pushed_into_the_water() {
+        let river = map(&"..~..\n".repeat(5));
+        // The second soldier already hangs over the water, and every way the push goes is wet.
+        let mut positions = [Vec2::new(-0.8, 0.1), Vec2::new(-0.6, 0.1)];
+
+        push_apart(&mut positions, &[false; 2], &river);
+
+        assert!(river.walkable(positions[1]), "{}", positions[1]);
+    }
+
+    #[test]
+    fn a_group_that_is_not_ordered_stays_behind() {
+        let settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        let (map, terrain) = (settings.map.clone(), settings.terrain.clone());
+        let mut app = app(settings);
+        app.update();
+        let mut soldiers = app.world_mut().query::<&mut Soldier>();
+        let mut all: Vec<_> = soldiers.iter_mut(app.world_mut()).collect();
+        order_move(
+            &map,
+            &terrain,
+            all.iter_mut().map(|soldier| &mut **soldier),
+            Vec2::new(18.0, -2.0),
+        );
+        for _ in 0..60 * 40 {
+            app.update();
+        }
+        let before: Vec<Vec2> = soldiers
+            .iter(app.world())
+            .map(|soldier| soldier.position)
+            .collect();
+        let mut all: Vec<_> = soldiers.iter_mut(app.world_mut()).collect();
+        all.sort_by(|a, b| b.position.x.total_cmp(&a.position.x));
+        order_move(
+            &map,
+            &terrain,
+            all.iter_mut().take(15).map(|soldier| &mut **soldier),
+            Vec2::new(-3.0, 8.0),
+        );
+        let mut by_x = before.clone();
+        by_x.sort_by(|a, b| b.x.total_cmp(&a.x));
+        let left_behind = &by_x[15..];
+
+        for _ in 0..60 * 40 {
+            app.update();
+        }
+
+        let after = soldiers.iter(app.world()).map(|soldier| soldier.position);
+        for (was, now) in before.iter().zip(after) {
+            if left_behind.contains(was) {
+                assert!(was.distance(now) < 8.0, "{was} was carried to {now}");
+            }
+        }
     }
 
     /// Runs `march` at 60 frames a second and gives the soldiers as they are at the end.
@@ -459,28 +619,6 @@ mod tests {
         }
     }
 
-    // A path of one tile is too narrow to pass in, so these two block each other for ever.
-    #[rstest]
-    #[case::far_from_the_spot(&[[2.0, 0.0]], &[[-2.0, 0.0]], 1)]
-    #[case::close_to_a_corner(&[[0.0, 0.0], [2.0, 0.0]], &[[0.0, 0.0], [-2.0, 0.0]], 1)]
-    fn a_blocked_soldier_keeps_an_order_that_it_is_not_close_to_ending(
-        #[case] first: &[[f32; 2]],
-        #[case] second: &[[f32; 2]],
-        #[case] at_least: usize,
-    ) {
-        let route = |points: &[[f32; 2]]| points.iter().map(|&p| p.into()).collect::<Vec<Vec2>>();
-        let soldiers = vec![
-            with_route(Vec2::new(-0.3, 0.0), &route(first)),
-            with_route(Vec2::new(0.3, 0.0), &route(second)),
-        ];
-
-        let ends = marched(".....\n", soldiers, 5);
-
-        for (position, points_left) in ends {
-            assert!(points_left >= at_least, "gave up at {position}");
-        }
-    }
-
     #[test]
     fn a_soldier_close_to_its_spot_walks_the_rest_of_the_way() {
         let spot = Vec2::new(0.5, 0.0);
@@ -491,8 +629,8 @@ mod tests {
         assert_eq!(ends, [(spot, 0)]);
     }
 
-    /// The soldiers after one frame of `millis`, with the warband speed set to `speed`.
-    fn after_one_long_frame(speed: f32, millis: u64, soldiers: Vec<Soldier>) -> Vec<Vec2> {
+    /// The soldiers after one step of `millis`, with the warband speed set to `speed`.
+    fn after_one_long_step(speed: f32, millis: u64, soldiers: Vec<Soldier>) -> Vec<Vec2> {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
         settings.warband.soldiers = 1;
         settings.warband.speed = speed;
@@ -513,10 +651,10 @@ mod tests {
     }
 
     #[test]
-    fn a_long_frame_loses_no_walking_time() {
+    fn a_long_step_loses_no_walking_time() {
         let walker = with_route(Vec2::new(0.0, -3.0), &[Vec2::new(3.0, -3.0)]);
 
-        let ends = after_one_long_frame(3.0, 250, vec![walker]);
+        let ends = after_one_long_step(3.0, 250, vec![walker]);
 
         assert!(
             ends[0].abs_diff_eq(Vec2::new(0.75, -3.0), 1e-4),
@@ -530,7 +668,7 @@ mod tests {
         let walker = with_route(Vec2::new(0.0, -3.0), &[Vec2::new(3.0, -3.0)]);
         let stander = Soldier::at(Vec2::new(0.6, -3.0));
 
-        let ends = after_one_long_frame(20.0, 35, vec![walker, stander]);
+        let ends = after_one_long_step(20.0, 35, vec![walker, stander]);
 
         assert!(ends[0].x < ends[1].x, "{} passed {}", ends[0], ends[1]);
     }
@@ -542,7 +680,7 @@ mod tests {
         let edge = Vec2::new(0.1, 0.19);
         let mut positions = [Vec2::new(-0.1, -0.11), edge];
 
-        push_apart(&mut positions, &river);
+        push_apart(&mut positions, &[false; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].x > edge.x + 0.02, "{}", positions[1]);

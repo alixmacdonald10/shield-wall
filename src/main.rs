@@ -39,6 +39,7 @@ fn main() -> AppExit {
             }),
             ..default()
         }))
+        .add_plugins(movement::MovementPlugin)
         .insert_resource(SettingsPath(path))
         .insert_resource(settings)
         .init_resource::<Drag>()
@@ -60,7 +61,6 @@ fn main() -> AppExit {
                 control::track_drag,
                 control::select,
                 control::order,
-                movement::march,
                 soldier_view::dress_soldiers,
                 soldier_view::place_soldiers,
                 soldier_view::ring_selected,

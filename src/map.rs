@@ -282,6 +282,9 @@ mod tests {
     #[case::clear_of_water(Vec2::new(-0.35, 0.0), true, true)]
     #[case::at_the_map_edge(Vec2::new(-1.8, 1.0), true, false)]
     #[case::corner_over_water(Vec2::new(-0.2, -0.7), true, false)]
+    #[case::other_side_over_water(Vec2::new(1.2, 0.7), true, false)]
+    #[case::far_side_over_water(Vec2::new(-0.2, 0.7), true, false)]
+    #[case::last_corner_over_water(Vec2::new(1.2, -0.7), true, false)]
     fn knows_where_a_soldier_can_be(
         #[case] point: Vec2,
         #[case] walkable: bool,
