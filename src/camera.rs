@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     use crate::{
         map::TileMap,
-        settings::{TerrainSettings, WallSettings, WarbandSettings},
+        settings::{GiantSettings, TerrainSettings, WallSettings, WarbandSettings},
     };
 
     const SETTINGS: CameraSettings = CameraSettings {
@@ -212,6 +212,19 @@ mod tests {
                 warband: WarbandSettings {
                     soldiers: 1,
                     speed: 1.0,
+                    health: 1.0,
+                    damage: 1.0,
+                    hit_seconds: 1.0,
+                },
+                giants: GiantSettings {
+                    count: 1,
+                    speed: 1.0,
+                    health: 1.0,
+                    damage: 1.0,
+                    reach: 2.0,
+                    wind_up_seconds: 1.0,
+                    rest_seconds: 1.0,
+                    wake_distance: 10.0,
                 },
                 terrain: TerrainSettings {
                     bog_speed: 1.0,

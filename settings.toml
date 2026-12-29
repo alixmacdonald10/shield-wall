@@ -11,6 +11,19 @@ pitch_degrees = 50.0        # more than 0 (level) and less than 90 (straight dow
 [warband]
 soldiers = 30               # 1 to 200
 speed = 3.0                 # tiles each second on grass, at most 20
+health = 100.0
+damage = 10.0               # the health that one hit takes from a giant
+hit_seconds = 1.0           # the time from one hit to the next
+
+[giants]
+count = 3                   # 1 to 20
+speed = 2.0                 # tiles each second on grass, at most the warband speed
+health = 600.0
+damage = 25.0               # the health that one swing takes from each soldier in front
+reach = 1.8                 # tiles from the middle of the giant, 1.2 to 5
+wind_up_seconds = 1.0       # from the start of a swing until it lands
+rest_seconds = 2.0          # after a swing, before the giant walks again
+wake_distance = 10.0        # a soldier this close wakes all giants, at least 2
 
 [terrain]
 # The part of the normal speed that a soldier keeps. More than 0, at most 1.
