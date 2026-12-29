@@ -7,6 +7,7 @@ use crate::{
     route::{is_shortcut, plan, travel_time},
     settings::{Settings, TerrainSettings},
     soldier::Soldier,
+    wall::{InWall, close_ranks, hold_places, trade_places},
 };
 
 /// A soldier this close to a corner goes on to the next point, when it can see it.
@@ -32,7 +33,10 @@ pub struct MovementPlugin;
 impl Plugin for MovementPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(STEPS_PER_SECOND))
-            .add_systems(FixedUpdate, march);
+            .add_systems(
+                FixedUpdate,
+                (close_ranks, trade_places, hold_places, march).chain(),
+            );
     }
 }
 
@@ -115,8 +119,15 @@ pub fn push_apart(positions: &mut [Vec2], walking: &[bool], map: &TileMap) {
     }
 }
 
-pub fn march(time: Res<Time>, settings: Res<Settings>, mut soldiers: Query<&mut Soldier>) {
-    let before: Vec<f32> = soldiers.iter().map(distance_to_spot).collect();
+pub fn march(
+    time: Res<Time>,
+    settings: Res<Settings>,
+    mut soldiers: Query<(&mut Soldier, Option<&InWall>)>,
+) {
+    let before: Vec<f32> = soldiers
+        .iter()
+        .map(|(soldier, _)| distance_to_spot(soldier))
+        .collect();
     let longest = MAX_STEP / settings.warband.speed;
     let mut left = time.delta_secs();
     while left > 0.0 {
@@ -125,9 +136,9 @@ pub fn march(time: Res<Time>, settings: Res<Settings>, mut soldiers: Query<&mut 
         left -= seconds;
     }
     // Judged on the whole step, because its last part can be too short to measure.
-    for (mut soldier, was) in soldiers.iter_mut().zip(before) {
+    for ((mut soldier, member), was) in soldiers.iter_mut().zip(before) {
         let ground = settings.terrain.speed_at(&settings.map, soldier.position);
-        let full_step = settings.warband.speed * ground * time.delta_secs();
+        let full_step = pace(&settings, member) * ground * time.delta_secs();
         settle(&mut soldier, was, full_step);
     }
 }
@@ -151,24 +162,40 @@ fn settle(soldier: &mut Soldier, was: f32, full_step: f32) {
     }
 }
 
-fn march_step(settings: &Settings, soldiers: &mut Query<&mut Soldier>, seconds: f32) {
-    for mut soldier in soldiers.iter_mut() {
+fn march_step(
+    settings: &Settings,
+    soldiers: &mut Query<(&mut Soldier, Option<&InWall>)>,
+    seconds: f32,
+) {
+    for (mut soldier, member) in soldiers.iter_mut() {
         walk(
             &mut soldier,
             &settings.map,
             &settings.terrain,
-            settings.warband.speed,
+            pace(settings, member),
             seconds,
         );
     }
-    let mut positions: Vec<Vec2> = soldiers.iter().map(|soldier| soldier.position).collect();
+    let mut positions: Vec<Vec2> = soldiers
+        .iter()
+        .map(|(soldier, _)| soldier.position)
+        .collect();
     let walking: Vec<bool> = soldiers
         .iter()
-        .map(|soldier| !soldier.route.is_empty())
+        .map(|(soldier, _)| !soldier.route.is_empty())
         .collect();
     push_apart(&mut positions, &walking, &settings.map);
-    for (mut soldier, position) in soldiers.iter_mut().zip(positions) {
+    for ((mut soldier, _), position) in soldiers.iter_mut().zip(positions) {
         soldier.position = position;
+    }
+}
+
+/// The speed on grass. A soldier who has reached their wall is slow.
+fn pace(settings: &Settings, member: Option<&InWall>) -> f32 {
+    if member.is_some_and(|member| member.formed) {
+        settings.wall.speed
+    } else {
+        settings.warband.speed
     }
 }
 
@@ -189,7 +216,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::soldier::{order_move, spawn_warband};
+    use crate::{
+        soldier::{order_move, spawn_warband},
+        wall::{Front, Place, Wall},
+    };
 
     const TERRAIN: TerrainSettings = TerrainSettings {
         bog_speed: 0.4,
@@ -400,6 +430,94 @@ mod tests {
         let position = |soldier| app.world().get::<Soldier>(soldier).unwrap().position;
         assert!(position(walker).abs_diff_eq(Vec2::new(-2.9, -3.0), 1e-4));
         assert!(position(overlapping[0]).distance(position(overlapping[1])) > 0.59);
+    }
+
+    /// Where a soldier with a route to the east is after one step of `millis`.
+    fn walked(formed: Option<bool>, wall_speed: f32, millis: u64, route: f32) -> (f32, usize) {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.warband.soldiers = 1;
+        settings.warband.speed = 3.0;
+        settings.wall.speed = wall_speed;
+        settings.map = open_ground();
+        let mut app = app(settings);
+        app.update();
+        let start = Vec2::new(-3.0, -3.0);
+        let soldier = with_route(start, &[start + Vec2::X * route]);
+        let id = app.world_mut().spawn(soldier).id();
+        if let Some(formed) = formed {
+            app.world_mut().entity_mut(id).insert(InWall {
+                wall: Entity::PLACEHOLDER,
+                place: 0,
+                formed,
+            });
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(millis));
+        app.update();
+        let soldier = app.world().get::<Soldier>(id).unwrap();
+        (soldier.position.x - start.x, soldier.route.len())
+    }
+
+    #[rstest]
+    #[case::has_reached_the_wall(Some(true), 0.3)]
+    #[case::still_runs_to_join(Some(false), 0.6)]
+    #[case::in_no_wall(None, 0.6)]
+    fn only_a_soldier_who_has_reached_the_wall_is_slow(
+        #[case] formed: Option<bool>,
+        #[case] distance: f32,
+    ) {
+        let (walked, _) = walked(formed, 1.5, 200, 4.0);
+
+        assert!((walked - distance).abs() < 1e-4, "{walked}");
+    }
+
+    #[test]
+    fn a_very_slow_wall_does_not_make_a_soldier_give_up_beside_the_place() {
+        // Each step is far less than a tenth of a running step.
+        let (_, points_left) = walked(Some(true), 0.2, 16, 0.5);
+
+        assert_eq!(points_left, 1);
+    }
+
+    #[test]
+    fn the_plugin_keeps_a_wall_in_shape() {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.map = open_ground();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, MovementPlugin))
+            .insert_resource(settings)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )));
+        let places = [0, 1].map(|rank| Place {
+            rank,
+            position: Vec2::new(0.0, rank.into()),
+        });
+        let wall = app
+            .world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, Vec2::X, 1, 1.0).unwrap(),
+                places: places.to_vec(),
+            })
+            .id();
+        let member = InWall {
+            wall,
+            place: 1,
+            formed: true,
+        };
+        // Behind an empty front place, and pushed to the side of its own.
+        let id = app
+            .world_mut()
+            .spawn((Soldier::at(Vec2::new(0.5, 1.0)), member))
+            .id();
+
+        for _ in 0..40 {
+            app.update();
+        }
+
+        let position = app.world().get::<Soldier>(id).unwrap().position;
+        assert!(position.abs_diff_eq(Vec2::ZERO, 0.1), "{position}");
     }
 
     #[test]

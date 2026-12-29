@@ -1,4 +1,4 @@
-//! The mouse: left selects, right moves.
+//! The mouse: left selects, right moves or draws a shield wall.
 
 use bevy::{
     prelude::*,
@@ -10,6 +10,7 @@ use crate::{
     map::TileMap,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre, order_move},
+    wall::{InWall, order_wall},
 };
 
 /// A press that moves less than this, in window pixels, is a click and not a drag.
@@ -27,6 +28,43 @@ impl Drag {
     pub fn area(&self) -> Option<Rect> {
         let (start, current) = self.0?;
         (start.distance(current) >= DRAG_PIXELS).then(|| Rect::from_corners(start, current))
+    }
+}
+
+/// The right press that is going on.
+#[derive(Resource, Default)]
+pub struct RightDrag {
+    /// Where the press started, in window pixels and on the ground. The camera can move under it.
+    press: Option<(Vec2, Vec2)>,
+    line: Option<(Vec2, Vec2)>,
+}
+
+impl RightDrag {
+    /// The line of a wall on the ground, once the pointer is far enough from the start.
+    #[must_use]
+    pub fn line(&self) -> Option<(Vec2, Vec2)> {
+        self.line
+    }
+}
+
+/// Follows the right press and the pointer.
+pub fn track_right_drag(
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &GlobalTransform)>,
+    mut drag: ResMut<RightDrag>,
+) {
+    let (camera, view) = *camera;
+    let cursor = window.cursor_position();
+    if mouse.just_pressed(MouseButton::Right) {
+        drag.press = cursor.and_then(|pixels| Some((pixels, ground_under(camera, view, pixels)?)));
+        drag.line = None;
+    }
+    if let (Some((pixels, start)), Some(cursor)) = (drag.press, cursor) {
+        let far = pixels.distance(cursor) >= DRAG_PIXELS;
+        drag.line = ground_under(camera, view, cursor)
+            .filter(|_| far)
+            .map(|end| (start, end));
     }
 }
 
@@ -119,15 +157,26 @@ fn under_pointer(
         .map(|(entity, _)| entity)
 }
 
-/// Sends the selected soldiers to the ground under the pointer when the right button lifts.
+/// When the right button lifts, forms the selected soldiers into a wall on the drawn line. Without
+/// a line, sends them to the ground under the pointer, out of any wall.
 pub fn order(
+    mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform)>,
     settings: Res<Settings>,
-    mut selected: Query<&mut Soldier, With<Selected>>,
+    mut drag: ResMut<RightDrag>,
+    mut selected: Query<(Entity, &mut Soldier, Option<&InWall>), With<Selected>>,
 ) {
     if !mouse.just_released(MouseButton::Right) {
+        return;
+    }
+    drag.press = None;
+    if let Some((from, to)) = drag.line.take() {
+        let soldiers = selected
+            .iter_mut()
+            .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
+        order_wall(&mut commands, &settings, soldiers, from, to);
         return;
     }
     let (camera, view) = *camera;
@@ -137,10 +186,15 @@ pub fn order(
     else {
         return;
     };
+    for (id, ..) in &selected {
+        commands.entity(id).remove::<InWall>();
+    }
     order_move(
         &settings.map,
         &settings.terrain,
-        selected.iter_mut().map(Mut::into_inner),
+        selected
+            .iter_mut()
+            .map(|(_, soldier, _)| soldier.into_inner()),
         target,
     );
 }
@@ -158,7 +212,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::camera::CameraRig;
+    use crate::{camera::CameraRig, wall::Wall};
 
     const LEFT: Vec2 = Vec2::new(-3.0, 0.0);
     const MIDDLE: Vec2 = Vec2::new(0.0, 0.0);
@@ -208,7 +262,11 @@ mod tests {
         app.insert_resource(settings)
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<Drag>()
-            .add_systems(Update, (track_drag, select, order).chain());
+            .init_resource::<RightDrag>()
+            .add_systems(
+                Update,
+                (track_drag, track_right_drag, select, order).chain(),
+            );
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn(test_camera());
         let soldiers = positions.map(|position| app.world_mut().spawn(Soldier::at(position)).id());
@@ -320,6 +378,137 @@ mod tests {
         #[case] area: Option<Rect>,
     ) {
         assert_eq!(Drag(press).area(), area);
+    }
+
+    fn right_drag(app: &mut App, from: Vec2, to: Vec2) {
+        frame(app, from, MouseButton::Right, true);
+        frame(app, to, MouseButton::Right, true);
+        frame(app, to, MouseButton::Right, false);
+    }
+
+    /// Selects every soldier with a box around the whole ground.
+    fn select_all(app: &mut App) {
+        drag(
+            app,
+            on_screen(Vec2::new(-5.0, -3.0), 1.5),
+            on_screen(Vec2::new(5.0, 3.0), 0.0),
+        );
+    }
+
+    fn in_wall(app: &App, soldiers: [Entity; 3]) -> [bool; 3] {
+        soldiers.map(|soldier| app.world().get::<InWall>(soldier).is_some())
+    }
+
+    /// The front of the only wall, as (start, end, facing).
+    fn front(app: &mut App) -> Option<(Vec2, Vec2, Vec2)> {
+        app.world_mut()
+            .query::<&Wall>()
+            .iter(app.world())
+            .next()
+            .map(|wall| (wall.front.start(), wall.front.end(), wall.front.facing()))
+    }
+
+    #[test]
+    fn a_right_drag_forms_the_selected_soldiers_into_a_wall_on_the_line() {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        let (from, to) = (Vec2::new(-1.0, -2.0), Vec2::new(3.0, -2.0));
+
+        right_drag(&mut app, on_screen(from, 0.0), on_screen(to, 0.0));
+
+        assert_eq!(in_wall(&app, soldiers), [true; 3]);
+        assert_eq!(moving(&app, soldiers), [true; 3]);
+        let (start, end, facing) = front(&mut app).unwrap();
+        assert!(start.abs_diff_eq(from, 1e-3), "{start}");
+        assert!(end.y < from.y + 1e-3 && end.x > start.x, "{end}");
+        // Drawn from left to right, so it faces up the screen.
+        assert!(facing.abs_diff_eq(Vec2::NEG_Y, 1e-3), "{facing}");
+    }
+
+    #[test]
+    fn a_right_drag_of_a_few_pixels_is_a_move_order() {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        let cursor = on_screen(Vec2::new(1.0, 3.0), 0.0);
+
+        right_drag(&mut app, cursor, cursor + Vec2::new(5.0, 0.0));
+
+        assert_eq!(moving(&app, soldiers), [true; 3]);
+        assert_eq!(in_wall(&app, soldiers), [false; 3]);
+        assert_eq!(front(&mut app), None);
+    }
+
+    #[test]
+    fn a_click_after_a_wall_takes_only_the_selected_soldier_out_of_it() {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        right_drag(
+            &mut app,
+            on_screen(Vec2::new(-1.0, -2.0), 0.0),
+            on_screen(Vec2::new(3.0, -2.0), 0.0),
+        );
+        drag(&mut app, body(LEFT), body(LEFT));
+        let target = on_screen(Vec2::new(1.0, 3.0), 0.0);
+
+        frame(&mut app, target, MouseButton::Right, true);
+        frame(&mut app, target, MouseButton::Right, false);
+
+        assert_eq!(in_wall(&app, soldiers), [false, true, true]);
+    }
+
+    #[test]
+    fn a_right_drag_with_no_one_selected_makes_no_wall() {
+        let (mut app, soldiers) = app();
+
+        right_drag(
+            &mut app,
+            on_screen(Vec2::new(-1.0, -2.0), 0.0),
+            on_screen(Vec2::new(3.0, -2.0), 0.0),
+        );
+
+        assert_eq!(front(&mut app), None);
+        assert_eq!(moving(&app, soldiers), [false; 3]);
+    }
+
+    #[test]
+    fn the_line_keeps_its_start_on_the_ground_when_the_camera_moves() {
+        let (mut app, _) = app();
+        let from = Vec2::new(-1.0, -2.0);
+        frame(&mut app, on_screen(from, 0.0), MouseButton::Right, true);
+        let mut camera = app.world_mut().query::<&mut GlobalTransform>();
+        let mut moved = camera.single_mut(app.world_mut()).unwrap();
+        let mut transform = moved.compute_transform();
+        transform.translation.x += 2.0;
+        *moved = transform.into();
+
+        frame(&mut app, on_screen(Vec2::X, 0.0), MouseButton::Right, true);
+
+        let (start, end) = app.world().resource::<RightDrag>().line().unwrap();
+        assert!(start.abs_diff_eq(from, 1e-3), "{start}");
+        // The same pixel is now 2 tiles further right on the ground.
+        assert!(end.abs_diff_eq(Vec2::new(3.0, 0.0), 1e-3), "{end}");
+    }
+
+    #[test]
+    fn there_is_no_line_before_the_pointer_moves_far_enough_or_after_the_button_lifts() {
+        let (mut app, _) = app();
+        let start = on_screen(Vec2::ZERO, 0.0);
+        let far = on_screen(Vec2::X, 0.0);
+        let line = |app: &App| app.world().resource::<RightDrag>().line().is_some();
+
+        frame(&mut app, start, MouseButton::Right, true);
+        assert!(!line(&app));
+        frame(&mut app, far, MouseButton::Right, true);
+        assert!(line(&app));
+        frame(&mut app, far, MouseButton::Right, false);
+        assert!(!line(&app));
+        // The pointer moves on with no button down.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        point_at(&mut app, on_screen(Vec2::new(2.0, 0.0), 0.0));
+        app.update();
+        assert!(!line(&app));
     }
 
     #[test]

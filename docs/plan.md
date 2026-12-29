@@ -37,6 +37,8 @@ The demo works if:
 ## Shield wall
 
 - Select soldiers and right-drag a line. An arrow shows which way the wall faces.
+- The drag direction sets the facing. A line drawn from left to right faces up the screen.
+- A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - From the front, a wall takes less damage and is harder to push back. Rows behind add to this.

@@ -9,13 +9,15 @@ mod settings;
 mod soldier;
 mod soldier_view;
 mod spots;
+mod wall;
+mod wall_view;
 
 use std::path::Path;
 
 use bevy::prelude::*;
 
 use crate::{
-    control::Drag,
+    control::{Drag, RightDrag},
     settings::{Settings, SettingsPath},
 };
 
@@ -43,6 +45,7 @@ fn main() -> AppExit {
         .insert_resource(SettingsPath(path))
         .insert_resource(settings)
         .init_resource::<Drag>()
+        .init_resource::<RightDrag>()
         .add_systems(
             Startup,
             (
@@ -59,11 +62,13 @@ fn main() -> AppExit {
                 soldier::spawn_warband.run_if(resource_changed::<Settings>),
                 camera::control_camera,
                 control::track_drag,
+                control::track_right_drag,
                 control::select,
                 control::order,
                 soldier_view::dress_soldiers,
                 soldier_view::place_soldiers,
                 soldier_view::ring_selected,
+                wall_view::show_walls,
                 soldier_view::show_drag_box,
             )
                 .chain(),

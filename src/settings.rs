@@ -9,12 +9,13 @@ use serde::Deserialize;
 
 use crate::{
     error::SettingsError,
-    map::{Tile, TileMap},
+    map::{BODY_RADIUS, Tile, TileMap},
 };
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SOLDIERS: u16 = 200;
 const MAX_SOLDIER_SPEED: f32 = 20.0;
+const MAX_WALL_SPACING: f32 = 2.0;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,12 +105,39 @@ impl TerrainSettings {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallSettings {
+    /// The distance between the middles of two soldiers side by side or front to back.
+    pub spacing: f32,
+    /// The speed of a soldier who has a place in a wall.
+    pub speed: f32,
+}
+
+impl WallSettings {
+    fn validate(&self, run_speed: f32) -> Result<(), SettingsError> {
+        all_valid(&[
+            // Closer than two bodies, and the soldiers push each other for ever.
+            (
+                "wall.spacing",
+                (2.0 * BODY_RADIUS..=MAX_WALL_SPACING).contains(&self.spacing),
+            ),
+            // Not faster than a run, which sets the length of a movement step.
+            (
+                "wall.speed",
+                positive(self.speed) && self.speed <= run_speed,
+            ),
+        ])
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsFile {
     camera: CameraSettings,
     warband: WarbandSettings,
     terrain: TerrainSettings,
+    wall: WallSettings,
     map: MapSection,
 }
 
@@ -124,6 +152,7 @@ pub struct Settings {
     pub camera: CameraSettings,
     pub warband: WarbandSettings,
     pub terrain: TerrainSettings,
+    pub wall: WallSettings,
     pub map: TileMap,
 }
 
@@ -135,10 +164,12 @@ impl Settings {
         file.camera.validate()?;
         file.warband.validate()?;
         file.terrain.validate()?;
+        file.wall.validate(file.warband.speed)?;
         Ok(Self {
             camera: file.camera,
             warband: file.warband,
             terrain: file.terrain,
+            wall: file.wall,
             map: TileMap::parse(&file.map.rows)?,
         })
     }
@@ -232,6 +263,10 @@ speed = 3.0
 bog_speed = 0.4
 crossing_speed = 0.6
 
+[wall]
+spacing = 0.65
+speed = 1.5
+
 [map]
 rows = """
 ..~=
@@ -321,6 +356,13 @@ rows = """
     #[case::fast_crossing("crossing_speed = 0.6", "crossing_speed = inf", ErrorCode::BadValue)]
     #[case::unknown_warband_key("[warband]", "[warband]\nextra = 1", ErrorCode::Syntax)]
     #[case::unknown_terrain_key("[terrain]", "[terrain]\nextra = 1", ErrorCode::Syntax)]
+    #[case::wall_too_tight("spacing = 0.65", "spacing = 0.59", ErrorCode::BadValue)]
+    #[case::wall_too_loose("spacing = 0.65", "spacing = 2.1", ErrorCode::BadValue)]
+    #[case::wall_spacing_not_a_number("spacing = 0.65", "spacing = nan", ErrorCode::BadValue)]
+    #[case::zero_wall_speed("speed = 1.5", "speed = 0.0", ErrorCode::BadValue)]
+    #[case::wall_faster_than_a_run("speed = 1.5", "speed = 3.1", ErrorCode::BadValue)]
+    #[case::wall_speed_not_a_number("speed = 1.5", "speed = nan", ErrorCode::BadValue)]
+    #[case::unknown_wall_key("[wall]", "[wall]\nextra = 1", ErrorCode::Syntax)]
     fn rejects_a_bad_file(#[case] old: &str, #[case] new: &str, #[case] code: ErrorCode) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -336,6 +378,9 @@ rows = """
     #[case::most_soldiers("soldiers = 30", "soldiers = 200")]
     #[case::fastest("\nspeed = 3.0", "\nspeed = 20.0")]
     #[case::no_slowing("bog_speed = 0.4", "bog_speed = 1.0")]
+    #[case::shields_touching("spacing = 0.65", "spacing = 0.6")]
+    #[case::widest_wall("spacing = 0.65", "spacing = 2.0")]
+    #[case::wall_as_fast_as_a_run("speed = 1.5", "speed = 3.0")]
     fn accepts_values_inside_the_limits(#[case] old: &str, #[case] new: &str) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
