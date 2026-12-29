@@ -716,9 +716,16 @@ mod tests {
         assert!(turns < 6, "{turns}");
     }
 
-    // The whole chain: a swing throws a soldier into the river, and they are gone.
-    #[test]
-    fn a_soldier_who_is_knocked_into_the_river_dies() {
+    // The whole chain: a swing throws a soldier at the river. They are gone if they get there, and
+    // live if others on the bank stop them on dry ground.
+    #[rstest]
+    #[case::from_the_bank(Vec2::new(-4.0, -4.0), Vec2::new(-3.0, -4.0), false)]
+    #[case::behind_their_comrades(Vec2::new(0.31, -0.35), Vec2::new(-0.31, -0.35), true)]
+    fn a_soldier_who_is_knocked_into_the_river_dies(
+        #[case] second: Vec2,
+        #[case] third: Vec2,
+        #[case] lives: bool,
+    ) {
         let mut app = battle();
         let grass = ".".repeat(10) + "\n";
         let water = "~".repeat(10) + "\n";
@@ -728,20 +735,28 @@ mod tests {
             app.world_mut().despawn(giant);
         }
         let ids = soldiers(&mut app);
-        for &id in &ids[2..] {
+        for &id in &ids[3..] {
             app.world_mut().despawn(id);
         }
-        // One at the water, and one far off.
-        app.world_mut().get_mut::<Soldier>(ids[0]).unwrap().position = Vec2::new(0.0, -0.5);
-        app.world_mut().get_mut::<Soldier>(ids[1]).unwrap().position = Vec2::new(-4.0, -4.0);
-        swinger(&mut app, Vec2::new(0.0, -1.5), Vec2::Y);
+        // One near the water, and two who are out of the swing.
+        for (&id, position) in ids.iter().zip([Vec2::new(0.0, -1.2), second, third]) {
+            app.world_mut().get_mut::<Soldier>(id).unwrap().position = position;
+        }
+        swinger(&mut app, Vec2::new(0.0, -2.2), Vec2::Y);
 
         run(&mut app, 1);
 
-        assert_eq!(soldiers(&mut app), [ids[1]]);
+        let thrown = app.world().get::<Soldier>(ids[0]).map(|s| s.position);
+        assert_eq!(thrown.is_some(), lives, "{thrown:?}");
+        let settings = app.world().resource::<Settings>();
+        assert!(
+            thrown.is_none_or(|at| settings.map.standable(at)),
+            "{thrown:?}"
+        );
+        assert_eq!(soldiers(&mut app).len(), 2 + usize::from(lives));
         assert_eq!(
             app.world_mut().query::<&Splash>().iter(app.world()).count(),
-            1
+            usize::from(!lives)
         );
     }
 

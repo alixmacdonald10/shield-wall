@@ -2,7 +2,11 @@
 
 use bevy::prelude::*;
 
-use crate::map::{Tile, TileMap, line_steps};
+use crate::{
+    map::{Tile, TileMap, line_steps},
+    settings::Settings,
+    soldier::Soldier,
+};
 
 /// The tiles each second of a slide.
 pub const KNOCK_SPEED: f32 = 8.0;
@@ -65,19 +69,24 @@ pub struct Splash {
     pub age: f32,
 }
 
-/// Ends each slide that is over. A soldier whose slide ends in deep water is gone.
-pub fn land(mut commands: Commands, knocked: Query<(Entity, &Knocked)>) {
-    for (soldier, knocked) in &knocked {
+/// Ends each slide that is over. A soldier who is then over deep water is gone.
+pub fn land(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    knocked: Query<(Entity, &Knocked, &Soldier)>,
+) {
+    for (soldier, knocked, body) in &knocked {
         if knocked.left > 0.0 {
             continue;
         }
-        if knocked.drowns {
+        // Others in the way can stop the slide short of the water.
+        if knocked.drowns && !settings.map.standable(body.position) {
             commands.entity(soldier).despawn();
             commands.spawn(Splash {
-                at: knocked.to,
+                at: body.position,
                 age: 0.0,
             });
-            info!(?soldier, at = ?knocked.to, "a soldier drowns");
+            info!(?soldier, at = ?body.position, "a soldier drowns");
         } else {
             commands.entity(soldier).remove::<Knocked>();
         }
@@ -173,25 +182,36 @@ mod tests {
 
     fn slide(left: f32, drowns: bool) -> Knocked {
         Knocked {
-            to: Vec2::new(1.0, 2.0),
+            to: Vec2::new(2.5, 1.0),
             left,
             drowns,
         }
     }
 
+    const DRY: Vec2 = Vec2::new(0.0, 0.0);
+    // Pushed along the water, so not quite where the slide was to end.
+    const WET: Vec2 = Vec2::new(2.5, 0.0);
+
     #[rstest]
-    #[case::still_on_the_way(0.1, false, true, true)]
-    #[case::on_dry_ground(0.0, false, true, false)]
-    #[case::in_the_water(-0.01, true, false, false)]
-    #[case::not_yet_in_the_water(0.1, true, true, true)]
+    #[case::still_on_the_way(0.1, false, DRY, true, true)]
+    #[case::on_dry_ground(0.0, false, DRY, true, false)]
+    #[case::in_the_water(-0.01, true, WET, false, false)]
+    #[case::stopped_short_of_the_water(0.0, true, DRY, true, false)]
+    #[case::not_yet_in_the_water(0.1, true, WET, true, true)]
+    // A second swing at a corner can leave a body over the water, with nowhere to slide to.
+    #[case::not_bound_for_the_water(0.0, false, WET, true, false)]
     fn a_slide_ends_when_its_time_is_up(
         #[case] left: f32,
         #[case] drowns: bool,
+        #[case] at: Vec2,
         #[case] alive: bool,
         #[case] sliding: bool,
     ) {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.map = shore();
         let mut world = World::new();
-        let id = world.spawn(slide(left, drowns)).id();
+        world.insert_resource(settings);
+        let id = world.spawn((Soldier::at(at), slide(left, drowns))).id();
 
         world.run_system_once(land).unwrap();
 
@@ -202,7 +222,7 @@ mod tests {
             .iter(&world)
             .map(|splash| splash.at)
             .collect();
-        let expected: &[Vec2] = if alive { &[] } else { &[Vec2::new(1.0, 2.0)] };
+        let expected: &[Vec2] = if alive { &[] } else { &[WET] };
         assert_eq!(splashes, expected);
     }
 }

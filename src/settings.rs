@@ -168,7 +168,6 @@ impl TerrainSettings {
     }
 
     fn validate(&self) -> Result<(), SettingsError> {
-        let part = |value: f32| positive(value) && value <= 1.0;
         all_valid(&[
             ("terrain.bog_speed", part(self.bog_speed)),
             ("terrain.crossing_speed", part(self.crossing_speed)),
@@ -197,7 +196,6 @@ impl WallSettings {
     }
 
     fn validate(&self, run_speed: f32) -> Result<(), SettingsError> {
-        let part = |value: f32| positive(value) && value <= 1.0;
         all_valid(&[
             // Closer than two bodies, and the soldiers push each other for ever.
             (
@@ -290,6 +288,11 @@ pub struct SettingsPath(pub PathBuf);
 
 fn positive(value: f32) -> bool {
     value.is_finite() && value > 0.0
+}
+
+/// More than 0, at most 1.
+fn part(value: f32) -> bool {
+    positive(value) && value <= 1.0
 }
 
 /// # Errors

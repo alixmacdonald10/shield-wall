@@ -35,6 +35,7 @@ crossing_speed = 0.6
 [wall]
 spacing = 0.65              # tiles between soldiers in a wall, 0.6 (shields touching) to 2
 speed = 1.5                 # tiles each second on grass, at most the warband speed
+# The two damage numbers are parts: more than 0, at most 1.
 front_damage = 0.25         # the part of a swing that gets through the shields from the front
 depth_damage = 0.5          # each soldier more in a column cuts that to this part again
 
