@@ -46,6 +46,8 @@ The demo works if:
 - A wall moves slowly. To move it, draw a new line.
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
 - A move order takes a soldier out of the wall until the player draws a new wall.
+- A new wall leaves alone the ground that another wall stands on. Its soldiers go further back.
+- A soldier who cannot get to their place stops after 10 seconds.
 
 ## Giants
 

@@ -110,7 +110,7 @@ impl TerrainSettings {
 pub struct WallSettings {
     /// The distance between the middles of two soldiers side by side or front to back.
     pub spacing: f32,
-    /// The speed of a soldier who has a place in a wall.
+    /// The speed of a soldier who has reached their wall.
     pub speed: f32,
 }
 

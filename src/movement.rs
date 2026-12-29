@@ -445,11 +445,9 @@ mod tests {
         let soldier = with_route(start, &[start + Vec2::X * route]);
         let id = app.world_mut().spawn(soldier).id();
         if let Some(formed) = formed {
-            app.world_mut().entity_mut(id).insert(InWall {
-                wall: Entity::PLACEHOLDER,
-                place: 0,
-                formed,
-            });
+            app.world_mut()
+                .entity_mut(id)
+                .insert(InWall::new(Entity::PLACEHOLDER, 0, formed));
         }
         app.world_mut()
             .resource_mut::<Time>()
@@ -501,11 +499,7 @@ mod tests {
                 places: places.to_vec(),
             })
             .id();
-        let member = InWall {
-            wall,
-            place: 1,
-            formed: true,
-        };
+        let member = InWall::new(wall, 1, true);
         // Behind an empty front place, and pushed to the side of its own.
         let id = app
             .world_mut()

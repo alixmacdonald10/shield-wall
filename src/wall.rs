@@ -1,6 +1,6 @@
 //! The shield wall: where its places are, who takes them and how it keeps its shape.
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     map::{BODY_RADIUS, TileMap},
@@ -11,14 +11,19 @@ use crate::{
 };
 
 /// A soldier this close to their place stays there. Further away, they walk back.
-// shortcut: tuned until 297 of 300 random redraws of a wall settled, not proven. A tighter value jams
-// more, as standing soldiers must give way to one who passes. Add a give-up rule if play finds a jam.
+/// A tighter value jams more, because standing soldiers must give way to one who passes.
 const HOLD_SLACK: f32 = 0.2;
 /// Soldiers this close are in each other's way.
 const TOUCH: f32 = 2.0 * BODY_RADIUS + 0.1;
 /// The least that a trade of places must save, in squared tiles.
 /// Without it, a small push can start an endless loop of trades.
 const TRADE_GAIN: f32 = 0.1;
+/// A soldier off their place who stays within `STALL_STEP` for this long gets nowhere.
+// shortcut: a soldier who rocks further than the step is not caught. In 180 random redraws with
+// several walls, 8 still had a soldier walking after a minute (71 without this rule).
+// Measure the walk that is left if play finds it.
+const STALL_SECONDS: f32 = 10.0;
+const STALL_STEP: f32 = 0.25;
 
 /// The line that a wall stands on. It goes only as far as the soldiers reach.
 #[derive(Debug, Clone, Copy)]
@@ -69,22 +74,38 @@ impl Front {
         -self.along.perp()
     }
 
-    /// Up to `soldiers` places, the front rank first. No place is in deep water or behind it.
+    /// Where the front soldier of a file stands. At the water's edge, that is a step off the line.
+    fn front_of(&self, map: &TileMap, file: u16) -> Vec2 {
+        let on_line = self.start + self.along * (f32::from(file) * self.spacing);
+        let step = self.facing() * BODY_RADIUS;
+        [on_line, on_line + step, on_line - step]
+            .into_iter()
+            .find(|&point| map.standable(point))
+            .unwrap_or(on_line)
+    }
+
+    /// Up to `soldiers` places, the front rank first. No place is in deep water or behind it,
+    /// or on ground that another wall holds.
     #[must_use]
-    pub fn places(&self, map: &TileMap, soldiers: usize) -> Vec<Place> {
+    pub fn places(&self, map: &TileMap, soldiers: usize, held: &[Vec2]) -> Vec<Place> {
         // The middle files first, so that a rank that is not full stands in the middle.
         let mut files: Vec<u16> = (0..self.files).collect();
         files.sort_by_key(|&file| (2 * i32::from(file) + 1 - i32::from(self.files)).abs());
         let back = -self.facing() * self.spacing;
-        let ranks = 0..=u16::try_from(soldiers).unwrap_or(u16::MAX);
+        // A held place can push a file one rank further back.
+        let ranks = 0..=u16::try_from(soldiers + held.len()).unwrap_or(u16::MAX);
         ranks
             .flat_map(|rank| files.iter().map(move |&file| (rank, file)))
             .filter_map(|(rank, file)| {
-                let front = self.start + self.along * (f32::from(file) * self.spacing);
+                let front = self.front_of(map, file);
                 let position = front + back * f32::from(rank);
                 // A file stops at deep water, so no soldier stands on the far bank.
                 (map.standable(position) && map.dry_line(front, position))
                     .then_some(Place { rank, position })
+            })
+            .filter(|place| {
+                held.iter()
+                    .all(|other| other.distance(place.position) >= 2.0 * BODY_RADIUS)
             })
             .take(soldiers)
             .collect()
@@ -106,6 +127,32 @@ pub struct Wall {
     pub places: Vec<Place>,
 }
 
+/// The walls that stand now, and who is in each.
+#[derive(SystemParam)]
+pub struct StandingWalls<'w, 's> {
+    walls: Query<'w, 's, (Entity, &'static Wall)>,
+    members: Query<'w, 's, (Entity, &'static InWall)>,
+}
+
+impl StandingWalls<'_, '_> {
+    /// The places that the walls stand on once they close ranks without the `leaving` soldiers.
+    #[must_use]
+    pub fn held_without(&self, leaving: &[Entity]) -> Vec<Vec2> {
+        let mut held = Vec::new();
+        for (id, wall) in &self.walls {
+            let mut taken: Vec<usize> = self
+                .members
+                .iter()
+                .filter(|(soldier, member)| member.wall == id && !leaving.contains(soldier))
+                .map(|(_, member)| member.place)
+                .collect();
+            fill_gaps(&wall.places, &mut taken);
+            held.extend(taken.into_iter().map(|place| wall.places[place].position));
+        }
+        held
+    }
+}
+
 /// The place that a soldier has in a wall.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct InWall {
@@ -114,6 +161,22 @@ pub struct InWall {
     pub place: usize,
     /// True once the soldier has reached the wall. From then on, they walk at the wall speed.
     pub formed: bool,
+    /// Where the soldier last got somewhere, and the seconds since then.
+    still_at: Vec2,
+    still_for: f32,
+}
+
+impl InWall {
+    #[must_use]
+    pub fn new(wall: Entity, place: usize, formed: bool) -> Self {
+        Self {
+            wall,
+            place,
+            formed,
+            still_at: Vec2::ZERO,
+            still_for: 0.0,
+        }
+    }
 }
 
 /// Forms a wall on the line from `from` to `to`. A line with no dry ground changes nothing.
@@ -121,6 +184,7 @@ pub struct InWall {
 pub fn order_wall<'a>(
     commands: &mut Commands,
     settings: &Settings,
+    standing: &StandingWalls,
     soldiers: impl IntoIterator<Item = (Entity, &'a mut Soldier, Option<&'a InWall>)>,
     from: Vec2,
     to: Vec2,
@@ -129,7 +193,9 @@ pub fn order_wall<'a>(
     let Some(front) = Front::new(from, to, soldiers.len(), settings.wall.spacing) else {
         return;
     };
-    let places = front.places(&settings.map, soldiers.len());
+    let ordered: Vec<Entity> = soldiers.iter().map(|&(id, ..)| id).collect();
+    let held = standing.held_without(&ordered);
+    let places = front.places(&settings.map, soldiers.len(), &held);
     if places.is_empty() {
         return;
     }
@@ -151,11 +217,7 @@ pub fn order_wall<'a>(
         if let Some((place, route)) = way {
             soldier.route = route;
             let formed = old.is_some_and(|old| old.formed);
-            commands.entity(id).insert(InWall {
-                wall,
-                place,
-                formed,
-            });
+            commands.entity(id).insert(InWall::new(wall, place, formed));
         } else {
             soldier.route.clear();
             commands.entity(id).remove::<InWall>();
@@ -185,6 +247,7 @@ pub fn close_ranks(
         for ((mut member, mut soldier), place) in in_this_wall.zip(taken) {
             if member.place != place {
                 member.place = place;
+                member.still_for = 0.0;
                 soldier.route.clear();
             }
         }
@@ -210,22 +273,23 @@ pub fn trade_places(walls: Query<&Wall>, mut members: Query<(&mut InWall, &mut S
         let traded = one.position.distance_squared(there) + other.position.distance_squared(here);
         if traded + TRADE_GAIN < now {
             std::mem::swap(&mut first.place, &mut second.place);
+            first.still_for = 0.0;
+            second.still_for = 0.0;
             one.route.clear();
             other.route.clear();
         }
     }
 }
 
-/// Sends a soldier who was pushed off their place back to it.
+/// Sends a soldier who was pushed off their place back to it. A soldier who gets nowhere stops,
+/// until the place changes or something moves them.
 pub fn hold_places(
+    time: Res<Time>,
     settings: Res<Settings>,
     walls: Query<&Wall>,
     mut members: Query<(&mut InWall, &mut Soldier)>,
 ) {
     for (mut member, mut soldier) in &mut members {
-        if !soldier.route.is_empty() {
-            continue;
-        }
         let Some(place) = walls
             .get(member.wall)
             .ok()
@@ -234,6 +298,19 @@ pub fn hold_places(
             continue;
         };
         let away = soldier.position.distance(place.position);
+        if away <= HOLD_SLACK || soldier.position.distance(member.still_at) > STALL_STEP {
+            member.still_at = soldier.position;
+            member.still_for = 0.0;
+        } else {
+            member.still_for += time.delta_secs();
+        }
+        if member.still_for > STALL_SECONDS {
+            soldier.route.clear();
+            continue;
+        }
+        if !soldier.route.is_empty() {
+            continue;
+        }
         // Beside the place counts, because another soldier can stand on it for a while.
         if away < 2.0 * BODY_RADIUS {
             member.formed = true;
@@ -347,7 +424,7 @@ mod tests {
     fn a_short_line_makes_a_deep_wall_with_the_rear_rank_in_the_middle() {
         let front = Front::new(Vec2::new(-2.0, 0.0), Vec2::new(1.0, 0.0), 10, 1.0).unwrap();
 
-        let mut places = ranks_and_places(&front.places(&open_ground(), 10));
+        let mut places = ranks_and_places(&front.places(&open_ground(), 10, &[]));
 
         places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         #[rustfmt::skip]
@@ -368,7 +445,7 @@ mod tests {
         // The files are at x = 0.9, 1.9, 2.9 (dry, but no room for a body), 3.9 and 4.9 (wet).
         let front = Front::new(Vec2::new(0.9, 0.0), Vec2::new(4.9, 0.0), 8, 1.0).unwrap();
 
-        let places = front.places(&map, 8);
+        let places = front.places(&map, 8, &[]);
 
         assert_eq!(places.len(), 8);
         for place in &places {
@@ -387,7 +464,7 @@ mod tests {
         .unwrap();
         let front = Front::new(Vec2::new(-2.0, -2.0), Vec2::new(1.0, -2.0), 20, 1.0).unwrap();
 
-        let places = front.places(&map, 20);
+        let places = front.places(&map, 20, &[]);
 
         assert_ne!(places.len(), 0);
         for place in &places {
@@ -399,12 +476,47 @@ mod tests {
         }
     }
 
+    #[rstest]
+    #[case::water_just_behind("..........\n", "~~~~~~~~~~\n", -0.2, -0.5)]
+    #[case::water_just_in_front("~~~~~~~~~~\n", "..........\n", 0.2, 0.5)]
+    fn a_front_at_the_water_edge_steps_onto_dry_ground(
+        #[case] upper: &str,
+        #[case] lower: &str,
+        #[case] line: f32,
+        #[case] stands: f32,
+    ) {
+        let map = TileMap::parse(&format!("{}{}", upper.repeat(5), lower.repeat(5))).unwrap();
+        let front = Front::new(Vec2::new(-2.0, line), Vec2::new(2.0, line), 5, 1.0).unwrap();
+
+        let places = front.places(&map, 5, &[]);
+
+        assert_eq!(places.len(), 5);
+        for place in &places {
+            assert_eq!(place.rank, 0);
+            assert!(
+                (place.position.y - stands).abs() < 1e-4,
+                "{}",
+                place.position
+            );
+        }
+    }
+
     #[test]
     fn a_line_in_deep_water_has_no_places() {
         let map = TileMap::parse(&"~~~~~~~~~~\n".repeat(10)).unwrap();
         let front = Front::new(Vec2::new(-2.0, 0.0), Vec2::new(2.0, 0.0), 5, 1.0).unwrap();
 
-        assert_eq!(front.places(&map, 5), []);
+        assert_eq!(front.places(&map, 5, &[]), []);
+    }
+
+    #[test]
+    fn a_file_reaches_past_the_ground_that_another_wall_holds() {
+        let front = Front::new(Vec2::ZERO, Vec2::X, 1, 1.0).unwrap();
+        let held = [0.0, 1.0, 2.0].map(|y| Vec2::new(0.0, y));
+
+        let places = front.places(&open_ground(), 1, &held);
+
+        assert_eq!(ranks_and_places(&places), [(3, 0.0, 3.0)]);
     }
 
     /// Places for a wall of the given ranks and files, one tile apart.
@@ -465,7 +577,8 @@ mod tests {
 
     fn app(map: TileMap) -> App {
         let mut app = App::new();
-        app.insert_resource(settings(map));
+        app.insert_resource(settings(map))
+            .insert_resource(Time::<()>::default());
         app
     }
 
@@ -474,18 +587,8 @@ mod tests {
     }
 
     fn draw(app: &mut App, from: Vec2, to: Vec2) {
-        app.world_mut()
-            .run_system_once(
-                move |mut commands: Commands,
-                      settings: Res<Settings>,
-                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
-                    let chosen = soldiers
-                        .iter_mut()
-                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
-                    order_wall(&mut commands, &settings, chosen, from, to);
-                },
-            )
-            .unwrap();
+        let all = soldier_ids(app);
+        draw_some(app, &all, [from.x, from.y, to.x, to.y]);
     }
 
     fn soldier(app: &App, id: Entity) -> &Soldier {
@@ -590,11 +693,7 @@ mod tests {
     }
 
     fn join(app: &mut App, position: Vec2, wall: Entity, place: usize) -> Entity {
-        let member = InWall {
-            wall,
-            place,
-            formed: false,
-        };
+        let member = InWall::new(wall, place, false);
         app.world_mut().spawn((Soldier::at(position), member)).id()
     }
 
@@ -608,11 +707,13 @@ mod tests {
             .unwrap()
             .route
             .push_back(Vec2::ONE);
+        app.world_mut().get_mut::<InWall>(rear).unwrap().still_for = 9.0;
 
         app.world_mut().run_system_once(close_ranks).unwrap();
 
         assert_eq!(in_wall(&app, rear).unwrap().place, 0);
         assert_eq!(soldier(&app, rear).route.len(), 0);
+        assert_eq!(in_wall(&app, rear).unwrap().still_for.to_bits(), 0);
     }
 
     #[test]
@@ -713,6 +814,136 @@ mod tests {
         assert_eq!(walls(&mut app), 1);
     }
 
+    /// Draws a wall with only the soldiers that `chosen` takes.
+    fn draw_some(app: &mut App, chosen: &[Entity], line: [f32; 4]) {
+        let chosen = chosen.to_vec();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .filter(|(id, ..)| chosen.contains(id))
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    let [from_x, from_y, to_x, to_y] = line;
+                    let (from, to) = (Vec2::new(from_x, from_y), Vec2::new(to_x, to_y));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+    }
+
+    fn soldier_ids(app: &mut App) -> Vec<Entity> {
+        app.world_mut()
+            .query_filtered::<Entity, With<Soldier>>()
+            .iter(app.world())
+            .collect()
+    }
+
+    #[rstest]
+    #[case::a_side_wall_from_the_end(20, [-3.0, 6.0, 3.0, 6.0], [3.0, 6.0, 3.0, 9.0])]
+    #[case::the_same_line_twice(15, [-3.0, 6.0, 3.0, 6.0], [-3.0, 6.0, 3.0, 6.0])]
+    #[case::end_to_end(15, [-6.0, 6.0, 0.0, 6.0], [0.0, 6.0, 6.0, 6.0])]
+    #[case::a_little_ahead(15, [-3.0, 6.0, 3.0, 6.0], [-3.0, 5.7, 3.0, 5.7])]
+    fn two_walls_that_share_ground_both_settle(
+        #[case] first_wall: usize,
+        #[case] first: [f32; 4],
+        #[case] second: [f32; 4],
+    ) {
+        let mut app = battlefield();
+        let ids = soldier_ids(&mut app);
+        draw_some(&mut app, &ids[..first_wall], first);
+        run(&mut app, 60);
+
+        draw_some(&mut app, &ids[first_wall..], second);
+        run(&mut app, 60);
+
+        assert_eq!(members(&mut app), 30);
+        let out = out_of_place(&mut app);
+        assert!(out.is_empty(), "{} out of place: {out:?}", out.len());
+    }
+
+    fn positions(app: &mut App) -> Vec<Vec2> {
+        app.world_mut()
+            .query::<&Soldier>()
+            .iter(app.world())
+            .map(|soldier| soldier.position)
+            .collect()
+    }
+
+    fn walking(app: &mut App) -> usize {
+        app.world_mut()
+            .query::<&Soldier>()
+            .iter(app.world())
+            .filter(|soldier| !soldier.route.is_empty())
+            .count()
+    }
+
+    // Some places of the second wall can only be reached through the first one.
+    #[rstest]
+    #[case::straight_across(15, [-3.0, 6.0, 3.0, 6.0], [0.0, 3.0, 0.0, 9.0])]
+    #[case::the_front_half_redrawn_on_its_own_ground(16, [-5.0, 6.0, 5.0, 6.0], [-5.0, 6.0, 5.0, 6.0])]
+    fn soldiers_who_cannot_get_through_another_wall_stop_trying(
+        #[case] second_wall: usize,
+        #[case] first: [f32; 4],
+        #[case] second: [f32; 4],
+    ) {
+        let mut app = battlefield();
+        draw(
+            &mut app,
+            Vec2::new(first[0], first[1]),
+            Vec2::new(first[2], first[3]),
+        );
+        run(&mut app, 60);
+        // The soldiers nearest the top of the map are the front of the first wall.
+        let mut ids = soldier_ids(&mut app);
+        ids.sort_by(|&a, &b| {
+            soldier(&app, a)
+                .position
+                .y
+                .total_cmp(&soldier(&app, b).position.y)
+        });
+
+        draw_some(&mut app, &ids[..second_wall], second);
+        run(&mut app, 60);
+        let before = positions(&mut app);
+        run(&mut app, 5);
+
+        assert_eq!(walking(&mut app), 0);
+        assert_eq!(positions(&mut app), before);
+    }
+
+    #[rstest]
+    #[case::not_for_long_enough(9.9, 0.0, true)]
+    #[case::for_too_long(10.1, 0.0, false)]
+    #[case::but_moved_on(10.1, 0.3, true)]
+    fn a_soldier_who_gets_nowhere_stops_trying(
+        #[case] seconds: f32,
+        #[case] moved: f32,
+        #[case] walks: bool,
+    ) {
+        let mut app = app(open_ground());
+        let wall = two_deep(&mut app);
+        let id = join(&mut app, Vec2::new(2.0, 0.0), wall, 0);
+        app.world_mut().run_system_once(hold_places).unwrap();
+        app.world_mut().get_mut::<Soldier>(id).unwrap().position.x += moved;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
+
+        app.world_mut().run_system_once(hold_places).unwrap();
+
+        assert_eq!(!soldier(&app, id).route.is_empty(), walks);
+        // Nor is the soldier sent again in a later step.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::ZERO);
+        app.world_mut().run_system_once(hold_places).unwrap();
+        assert_eq!(!soldier(&app, id).route.is_empty(), walks);
+    }
+
     #[test]
     fn a_wall_closes_up_after_soldiers_leave_and_takes_back_a_pushed_one() {
         let mut app = battlefield();
@@ -783,6 +1014,7 @@ mod tests {
         for id in ids {
             let mut soldier = app.world_mut().get_mut::<Soldier>(id).unwrap();
             soldier.route.push_back(Vec2::ONE);
+            app.world_mut().get_mut::<InWall>(id).unwrap().still_for = 9.0;
         }
 
         app.world_mut().run_system_once(trade_places).unwrap();
@@ -791,6 +1023,25 @@ mod tests {
         assert_eq!(places, if trades { [1, 0] } else { [0, 1] });
         let routes = ids.map(|id| soldier(&app, id).route.len());
         assert_eq!(routes, if trades { [0, 0] } else { [1, 1] });
+        let waits = ids.map(|id| in_wall(&app, id).unwrap().still_for > 0.0);
+        assert_eq!(waits, [!trades; 2]);
+    }
+
+    #[test]
+    fn a_long_stand_on_the_place_does_not_count_against_a_soldier() {
+        let mut app = app(open_ground());
+        let wall = two_deep(&mut app);
+        let id = join(&mut app, Vec2::ZERO, wall, 0);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs(20));
+        app.world_mut().run_system_once(hold_places).unwrap();
+        // Further than a soldier stands off, but less than the step that counts as moving.
+        app.world_mut().get_mut::<Soldier>(id).unwrap().position.x += 0.23;
+
+        app.world_mut().run_system_once(hold_places).unwrap();
+
+        assert_eq!(soldier(&app, id).route, [Vec2::ZERO]);
     }
 
     #[test]

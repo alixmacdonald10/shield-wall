@@ -10,7 +10,7 @@ use crate::{
     map::TileMap,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre, order_move},
-    wall::{InWall, order_wall},
+    wall::{InWall, StandingWalls, order_wall},
 };
 
 /// A press that moves less than this, in window pixels, is a click and not a drag.
@@ -159,12 +159,14 @@ fn under_pointer(
 
 /// When the right button lifts, forms the selected soldiers into a wall on the drawn line. Without
 /// a line, sends them to the ground under the pointer, out of any wall.
+#[allow(clippy::too_many_arguments)] // A Bevy system takes one parameter for each thing it reads.
 pub fn order(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform)>,
     settings: Res<Settings>,
+    standing: StandingWalls,
     mut drag: ResMut<RightDrag>,
     mut selected: Query<(Entity, &mut Soldier, Option<&InWall>), With<Selected>>,
 ) {
@@ -176,7 +178,7 @@ pub fn order(
         let soldiers = selected
             .iter_mut()
             .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
-        order_wall(&mut commands, &settings, soldiers, from, to);
+        order_wall(&mut commands, &settings, &standing, soldiers, from, to);
         return;
     }
     let (camera, view) = *camera;
