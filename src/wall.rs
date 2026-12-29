@@ -413,8 +413,9 @@ fn send_loose(
 }
 
 /// Once no soldier of a wall is walking, sends the loose soldiers back to their posts.
-// shortcut: one try, so a wall that stops for a moment and walks on can leave a soldier in front of
-// it, in a few moves in a hundred. Trying until they arrive left some still walking 90 s later.
+// shortcut: one try, so soldiers who are still walking can push one back in front of the wall
+// afterwards, in a few moves in a hundred. Trying until they arrive left some still walking 90 s
+// later.
 pub fn return_to_posts(
     mut commands: Commands,
     settings: Res<Settings>,
