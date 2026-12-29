@@ -26,6 +26,16 @@ const WALKER_SHARE: f32 = 1.6;
 /// The same for the first of two walkers. Two sides that give equal parts can hold each other for ever.
 const FIRST_WALKER_SHARE: f32 = 0.5;
 
+/// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
+pub struct MovementPlugin;
+
+impl Plugin for MovementPlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Time::<Fixed>::from_hz(STEPS_PER_SECOND))
+            .add_systems(FixedUpdate, march);
+    }
+}
+
 /// Moves a soldier along its route for `seconds`. `speed` is in tiles each second on grass.
 pub fn walk(
     soldier: &mut Soldier,
@@ -102,16 +112,6 @@ pub fn push_apart(positions: &mut [Vec2], walking: &[bool], map: &TileMap) {
                 );
             }
         }
-    }
-}
-
-/// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
-pub struct MovementPlugin;
-
-impl Plugin for MovementPlugin {
-    fn build(&self, app: &mut App) {
-        app.insert_resource(Time::<Fixed>::from_hz(STEPS_PER_SECOND))
-            .add_systems(FixedUpdate, march);
     }
 }
 
@@ -403,36 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_step_does_not_let_a_soldier_walk_through_another() {
-        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
-        settings.warband.soldiers = 1;
-        settings.map = open_ground();
-        let mut app = app(settings);
-        app.update();
-        let walker = app
-            .world_mut()
-            .spawn(with_route(Vec2::new(0.0, -3.0), &[Vec2::new(3.0, -3.0)]))
-            .id();
-        let stander = app
-            .world_mut()
-            .spawn(Soldier::at(Vec2::new(0.6, -3.0)))
-            .id();
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_millis(250));
-
-        app.update();
-
-        let position = |soldier| app.world().get::<Soldier>(soldier).unwrap().position;
-        assert!(
-            position(walker).x < position(stander).x,
-            "{} passed {}",
-            position(walker),
-            position(stander)
-        );
-    }
-
-    #[test]
     fn a_push_into_water_slides_along_the_edge() {
         let river = map(&"..~..\n".repeat(5));
         // The second soldier is at the water edge and is pushed towards the water and down.
@@ -663,12 +633,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_fast_soldier_does_not_step_past_another() {
+    #[rstest]
+    #[case::in_a_long_step(3.0, 250)]
+    #[case::at_a_high_speed(20.0, 35)]
+    fn a_soldier_does_not_walk_past_another(#[case] speed: f32, #[case] millis: u64) {
         let walker = with_route(Vec2::new(0.0, -3.0), &[Vec2::new(3.0, -3.0)]);
         let stander = Soldier::at(Vec2::new(0.6, -3.0));
 
-        let ends = after_one_long_step(20.0, 35, vec![walker, stander]);
+        let ends = after_one_long_step(speed, millis, vec![walker, stander]);
 
         assert!(ends[0].x < ends[1].x, "{} passed {}", ends[0], ends[1]);
     }

@@ -430,13 +430,14 @@ rows = """
     }
 
     #[rstest]
-    #[case::good_file_on_r(KeyCode::KeyR, "pan_speed = 5.0", 5.0)]
-    #[case::bad_file_on_r(KeyCode::KeyR, "pan_speed = -5.0", 20.0)]
-    #[case::other_key(KeyCode::KeyT, "pan_speed = 5.0", 20.0)]
+    #[case::good_file_on_r(KeyCode::KeyR, "pan_speed = 5.0", 5.0, true)]
+    #[case::bad_file_on_r(KeyCode::KeyR, "pan_speed = -5.0", 20.0, false)]
+    #[case::other_key(KeyCode::KeyT, "pan_speed = 5.0", 20.0, false)]
     fn reload_takes_only_a_good_file_on_r(
         #[case] key: KeyCode,
         #[case] line: &str,
         #[case] speed: f32,
+        #[case] restarts: bool,
     ) {
         let (app, path) = app_after_pressing(key, &VALID.replacen("pan_speed = 20.0", line, 1));
         fs::remove_file(path).unwrap();
@@ -444,5 +445,8 @@ rows = """
         let settings = app.world().resource::<Settings>();
 
         assert!((settings.camera.pan_speed - speed).abs() < f32::EPSILON);
+        // The warband restarts when the settings are marked as changed.
+        let settings = app.world().resource_ref::<Settings>();
+        assert_eq!(settings.last_changed() != settings.added(), restarts);
     }
 }
