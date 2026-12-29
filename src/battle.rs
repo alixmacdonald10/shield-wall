@@ -681,6 +681,41 @@ mod tests {
         assert!(furthest < 0.2, "{furthest}");
     }
 
+    // Some walkers cannot reach their places, and push at the giant from both sides of it.
+    #[rstest]
+    #[case::while_the_old_wall_still_forms(200, 2.0, 6.0, Vec2::new(1.0, 5.6))]
+    #[case::from_a_formed_wall(1500, 6.5, 3.0, Vec2::new(0.0, 6.6))]
+    fn a_new_line_drawn_over_a_giant_does_not_make_it_shake(
+        #[case] steps: u32,
+        #[case] old_line: f32,
+        #[case] new_width: f32,
+        #[case] start: Vec2,
+    ) {
+        let mut app = open_ground_battle();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        order_line(&mut app, 12.0, old_line);
+        for _ in 0..steps {
+            app.update();
+        }
+        let giant = statue(&mut app, start);
+        order_line(&mut app, new_width, 6.0);
+
+        let (mut last, mut before, mut turns) = (start, Vec2::ZERO, 0);
+        for _ in 0..600 {
+            app.update();
+            let now = app.world().get::<Giant>(giant).unwrap().position;
+            if now.distance(last) > 0.06 {
+                turns += usize::from((now - last).dot(before) < 0.0);
+                before = now - last;
+            }
+            last = now;
+        }
+
+        assert!(turns < 6, "{turns}");
+    }
+
     // The whole chain: a swing throws a soldier into the river, and they are gone.
     #[test]
     fn a_soldier_who_is_knocked_into_the_river_dies() {

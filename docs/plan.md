@@ -49,9 +49,9 @@ The demo works if:
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers, on their place, can reach it, unless the giant is behind the wall. Walls that attack the same giant stand side by side in one line, in the order that they stood, so a wall behind another comes up beside it.
 - A wall without an order holds its ground. It does not turn, step up or chase. Those beside a giant stab it.
-- A soldier is in the ranks of their wall when they have joined it and have a comrade beside them, in front or behind, where their places put them. This holds while the wall stands and while it marches. One on the way to join, out of step or alone is not in the ranks.
+- A soldier is in the ranks when they have joined a wall and have a comrade of their wall beside them, in front or behind, where their places put them. This holds while the wall stands and while it marches. One who has not reached a wall yet, is out of step or is alone is not in the ranks. Soldiers who walk to a new line in step keep their ranks, as on a march.
 - Shields lock the ranks: a giant cannot push them. A wall on the march shoves a giant along. Your own soldiers can still push past.
-- Shields do not throw a giant. One with deep water or the map edge behind it stops the soldiers who walk into it. One that is already well inside the ranks when they close pushes them aside.
+- Shields do not throw a giant. One with deep water or the map edge behind it stops the soldiers who walk into it. One that is already well inside the ranks when they close comes out a little at a time.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
 - From the front, a soldier in the ranks takes much less damage. Each soldier more in their column cuts it again. The front is within 60 degrees of the way the wall faces, as seen from the soldier.
 - A column of two or more is braced: a swing knocks no one in it back, from any side. A soldier with no one in front or behind is not braced, even in a wall that is deep elsewhere.
