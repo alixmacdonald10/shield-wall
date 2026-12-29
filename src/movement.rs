@@ -7,7 +7,7 @@ use crate::{
     route::{is_shortcut, plan, travel_time},
     settings::{Settings, TerrainSettings},
     soldier::Soldier,
-    wall::{InWall, close_ranks, hold_places, trade_places},
+    wall::{InWall, Post, close_ranks, hold_places, return_to_posts, trade_places},
 };
 
 /// A soldier this close to a corner goes on to the next point, when it can see it.
@@ -38,7 +38,14 @@ impl Plugin for MovementPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(STEPS_PER_SECOND))
             .add_systems(
                 FixedUpdate,
-                (close_ranks, trade_places, hold_places, march).chain(),
+                (
+                    close_ranks,
+                    trade_places,
+                    hold_places,
+                    return_to_posts,
+                    march,
+                )
+                    .chain(),
             );
     }
 }
@@ -133,11 +140,11 @@ pub fn push_apart(positions: &mut [Vec2], walking: &[bool], in_wall: &[bool], ma
 pub fn march(
     time: Res<Time>,
     settings: Res<Settings>,
-    mut soldiers: Query<(&mut Soldier, Option<&InWall>)>,
+    mut soldiers: Query<(&mut Soldier, Option<&InWall>, Has<Post>)>,
 ) {
     let before: Vec<f32> = soldiers
         .iter()
-        .map(|(soldier, _)| distance_to_spot(soldier))
+        .map(|(soldier, ..)| distance_to_spot(soldier))
         .collect();
     let longest = MAX_STEP / settings.warband.speed;
     let mut left = time.delta_secs();
@@ -147,9 +154,9 @@ pub fn march(
         left -= seconds;
     }
     // Judged on the whole step, because its last part can be too short to measure.
-    for ((mut soldier, member), was) in soldiers.iter_mut().zip(before) {
+    for ((mut soldier, member, posted), was) in soldiers.iter_mut().zip(before) {
         let ground = settings.terrain.speed_at(&settings.map, soldier.position);
-        let full_step = pace(&settings, member) * ground * time.delta_secs();
+        let full_step = pace(&settings, member, posted) * ground * time.delta_secs();
         settle(&mut soldier, was, full_step);
     }
 }
@@ -175,39 +182,40 @@ fn settle(soldier: &mut Soldier, was: f32, full_step: f32) {
 
 fn march_step(
     settings: &Settings,
-    soldiers: &mut Query<(&mut Soldier, Option<&InWall>)>,
+    soldiers: &mut Query<(&mut Soldier, Option<&InWall>, Has<Post>)>,
     seconds: f32,
 ) {
-    for (mut soldier, member) in soldiers.iter_mut() {
+    for (mut soldier, member, posted) in soldiers.iter_mut() {
         walk(
             &mut soldier,
             &settings.map,
             &settings.terrain,
-            pace(settings, member),
+            pace(settings, member, posted),
             seconds,
         );
     }
     let mut positions: Vec<Vec2> = soldiers
         .iter()
-        .map(|(soldier, _)| soldier.position)
+        .map(|(soldier, ..)| soldier.position)
         .collect();
     let walking: Vec<bool> = soldiers
         .iter()
-        .map(|(soldier, _)| !soldier.route.is_empty())
+        .map(|(soldier, ..)| !soldier.route.is_empty())
         .collect();
     let in_wall: Vec<bool> = soldiers
         .iter()
-        .map(|(_, member)| member.is_some())
+        .map(|(_, member, _)| member.is_some())
         .collect();
     push_apart(&mut positions, &walking, &in_wall, &settings.map);
-    for ((mut soldier, _), position) in soldiers.iter_mut().zip(positions) {
+    for ((mut soldier, ..), position) in soldiers.iter_mut().zip(positions) {
         soldier.position = position;
     }
 }
 
-/// The speed on grass. A soldier who has reached their wall is slow.
-fn pace(settings: &Settings, member: Option<&InWall>) -> f32 {
-    if member.is_some_and(|member| member.formed) {
+/// The speed on grass. A soldier who has reached their wall is slow, and so is one sent behind a
+/// wall on the move, who must not get there first and stand in its way.
+fn pace(settings: &Settings, member: Option<&InWall>, posted: bool) -> f32 {
+    if posted || member.is_some_and(|member| member.formed) {
         settings.wall.speed
     } else {
         settings.warband.speed
@@ -233,7 +241,7 @@ mod tests {
     use super::*;
     use crate::{
         soldier::{order_move, spawn_warband},
-        wall::{Front, Place, Wall},
+        wall::{Front, Place, Post, Wall},
     };
 
     const TERRAIN: TerrainSettings = TerrainSettings {
@@ -453,8 +461,15 @@ mod tests {
         assert!(position(overlapping[0]).distance(position(overlapping[1])) > 0.59);
     }
 
-    /// Where a soldier with a route to the east is after one step of `millis`.
-    fn walked(formed: Option<bool>, wall_speed: f32, millis: u64, route: f32) -> (f32, usize) {
+    /// Where a soldier with a route to the east is after one step of `millis`. `formed` puts them in
+    /// a wall, and `posted` sends them behind one.
+    fn walked(
+        formed: Option<bool>,
+        posted: bool,
+        wall_speed: f32,
+        millis: u64,
+        route: f32,
+    ) -> (f32, usize) {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
         settings.warband.soldiers = 1;
         settings.warband.speed = 3.0;
@@ -470,6 +485,9 @@ mod tests {
                 .entity_mut(id)
                 .insert(InWall::new(Entity::PLACEHOLDER, 0, formed));
         }
+        if posted {
+            app.world_mut().entity_mut(id).insert(Post(Vec2::ZERO));
+        }
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_millis(millis));
@@ -479,14 +497,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::has_reached_the_wall(Some(true), 0.3)]
-    #[case::still_runs_to_join(Some(false), 0.6)]
-    #[case::in_no_wall(None, 0.6)]
-    fn only_a_soldier_who_has_reached_the_wall_is_slow(
+    #[case::has_reached_the_wall(Some(true), false, 0.3)]
+    #[case::still_runs_to_join(Some(false), false, 0.6)]
+    #[case::in_no_wall(None, false, 0.6)]
+    #[case::sent_behind_a_wall(None, true, 0.3)]
+    fn a_wall_and_those_sent_behind_it_are_slow(
         #[case] formed: Option<bool>,
+        #[case] posted: bool,
         #[case] distance: f32,
     ) {
-        let (walked, _) = walked(formed, 1.5, 200, 4.0);
+        let (walked, _) = walked(formed, posted, 1.5, 200, 4.0);
 
         assert!((walked - distance).abs() < 1e-4, "{walked}");
     }
@@ -494,7 +514,7 @@ mod tests {
     #[test]
     fn a_very_slow_wall_does_not_make_a_soldier_give_up_beside_the_place() {
         // Each step is far less than a tenth of a running step.
-        let (_, points_left) = walked(Some(true), 0.2, 16, 0.5);
+        let (_, points_left) = walked(Some(true), false, 0.2, 16, 0.5);
 
         assert_eq!(points_left, 1);
     }

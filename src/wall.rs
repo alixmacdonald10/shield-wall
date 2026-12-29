@@ -7,7 +7,7 @@ use crate::{
     route::plan,
     settings::Settings,
     soldier::{Soldier, order_move},
-    spots::assign,
+    spots::{assign, spots},
 };
 
 /// A soldier this close to their place stays there. Further away, they walk back.
@@ -269,12 +269,14 @@ fn take_places<'a>(
             let route = plan(&settings.map, &settings.terrain, soldier.position, spot)?;
             Some((place, route))
         });
+        let mut entity = commands.entity(id);
+        entity.remove::<Post>();
         if let Some((place, route)) = way {
             soldier.route = route;
-            commands.entity(id).insert(InWall::new(wall, place, formed));
+            entity.insert(InWall::new(wall, place, formed));
         } else {
             soldier.route.clear();
-            commands.entity(id).remove::<InWall>();
+            entity.remove::<InWall>();
         }
     }
 }
@@ -306,37 +308,21 @@ pub fn order_to_point<'a>(
         if let Some((group, member)) = whole_wall {
             groups[group].push((id, soldier, member));
         } else {
-            commands.entity(id).remove::<InWall>();
-            free.push(soldier);
+            commands.entity(id).remove::<(InWall, Post)>();
+            free.push((id, soldier));
         }
     }
 
     let count = u16::try_from(whole.len()).map_or(f32::MAX, f32::from);
     let middles = whole.iter().map(|(_, wall)| wall.front.middle());
     let offset = target - middles.sum::<Vec2>() / count;
-    // Each wall is laid out as if drawn there. All of them go, or none, when one has no room for all.
-    let mut ground = held.clone();
-    let moves: Option<Vec<(Front, Vec<Place>)>> = whole
-        .iter()
-        .zip(&groups)
-        .map(|(&(_, wall), members)| {
-            let front = wall.front.moved_by(offset);
-            let places = front.places(&settings.map, members.len(), &ground);
-            ground.extend(places.iter().map(|place| place.position));
-            (places.len() == members.len()).then_some((front, places))
-        })
-        .collect();
-
-    // Loose soldiers stand behind the walls that move, so that none is in front of the shields.
-    // This is the way those walls face, and how far along it their rearmost soldier will stand.
+    let counts: Vec<usize> = groups.iter().map(Vec::len).collect();
+    let moves = plan_moves(&settings.map, &whole, &counts, offset, &held);
+    // The way the moving walls face, and the ground that they will stand on.
     let behind = moves.as_ref().zip(whole.first()).map(|(moves, (_, wall))| {
-        let facing = wall.front.facing();
-        let rear = moves
-            .iter()
-            .flat_map(|(_, places)| places)
-            .map(|place| place.position.dot(facing))
-            .fold(f32::MAX, f32::min);
-        (facing, rear)
+        let places = moves.iter().flat_map(|(_, places)| places);
+        let ground: Vec<Vec2> = places.map(|place| place.position).collect();
+        (wall.front.facing(), ground)
     });
     if let Some(moves) = moves {
         for ((&(id, wall), members), (front, places)) in whole.iter().zip(groups).zip(moves) {
@@ -357,12 +343,92 @@ pub fn order_to_point<'a>(
         held.extend(stays.map(|place| place.position));
     }
 
-    order_move(&settings.map, &settings.terrain, free, target, |spot| {
-        behind.is_none_or(|(facing, rear)| spot.dot(facing) < rear)
-            && held
-                .iter()
-                .all(|other| other.distance(spot) >= 2.0 * BODY_RADIUS)
+    send_loose(commands, settings, free, target, &held, behind);
+}
+
+/// Each wall moved by `offset` and laid out there as if drawn, for its number of `soldiers`. All of
+/// them go, or none, when one has no room for all.
+fn plan_moves(
+    map: &TileMap,
+    walls: &[(Entity, &Wall)],
+    soldiers: &[usize],
+    offset: Vec2,
+    held: &[Vec2],
+) -> Option<Vec<(Front, Vec<Place>)>> {
+    let mut held = held.to_vec();
+    walls
+        .iter()
+        .zip(soldiers)
+        .map(|(&(_, wall), &soldiers)| {
+            let front = wall.front.moved_by(offset);
+            let places = front.places(map, soldiers, &held);
+            held.extend(places.iter().map(|place| place.position));
+            (places.len() == soldiers).then_some((front, places))
+        })
+        .collect()
+}
+
+/// Sends the soldiers who are in no wall to `target`, off the `held` ground. `behind` is the way that
+/// moving walls face and the ground they go to. The soldiers then stay behind the rearmost of it, so
+/// that none is in front of the shields, or behind the front rank when there is no room further back.
+fn send_loose(
+    commands: &mut Commands,
+    settings: &Settings,
+    mut soldiers: Vec<(Entity, &mut Soldier)>,
+    target: Vec2,
+    held: &[Vec2],
+    behind: Option<(Vec2, Vec<Vec2>)>,
+) {
+    let off_walls = |spot: Vec2| {
+        held.iter()
+            .all(|other| other.distance(spot) >= 2.0 * BODY_RADIUS)
+    };
+    // How far along their facing the walls let a loose soldier stand.
+    let limit = behind.map(|(facing, ground)| {
+        let depths = ground.iter().map(|place| place.dot(facing));
+        let rear = depths.clone().fold(f32::MAX, f32::min);
+        let front = depths.fold(f32::MIN, f32::max);
+        let room = spots(&settings.map, target, soldiers.len(), |spot| {
+            spot.dot(facing) <= rear && off_walls(spot)
+        });
+        let short = room.len() < soldiers.len();
+        (facing, if short { front } else { rear })
     });
+    let free = soldiers.iter_mut().map(|(_, soldier)| &mut **soldier);
+    order_move(&settings.map, &settings.terrain, free, target, |spot| {
+        limit.is_none_or(|(facing, limit)| spot.dot(facing) <= limit) && off_walls(spot)
+    });
+    if limit.is_some() {
+        for (id, soldier) in soldiers {
+            if let Some(&spot) = soldier.route.back() {
+                commands.entity(id).insert(Post(spot));
+            }
+        }
+    }
+}
+
+/// The spot of a loose soldier who was sent behind walls on the move. Until the walls have arrived,
+/// the soldier walks at their pace. The walls can still push them on, so they then walk back.
+#[derive(Component)]
+pub struct Post(pub Vec2);
+
+/// Once no soldier of a wall is walking, sends the loose soldiers back to their posts.
+pub fn return_to_posts(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    walled: Query<&Soldier, With<InWall>>,
+    mut loose: Query<(Entity, &Post, &mut Soldier), Without<InWall>>,
+) {
+    if walled.iter().any(|soldier| !soldier.route.is_empty()) {
+        return;
+    }
+    for (id, &Post(spot), mut soldier) in &mut loose {
+        if soldier.position.distance(spot) > HOLD_SLACK {
+            soldier.route =
+                plan(&settings.map, &settings.terrain, soldier.position, spot).unwrap_or_default();
+        }
+        commands.entity(id).remove::<Post>();
+    }
 }
 
 /// Soldiers from behind take the empty places. A wall with no soldiers is removed.
@@ -1473,6 +1539,98 @@ mod tests {
         for &id in &ids[size..] {
             let at = position(&app, id);
             assert!(at.dot(facing) < rear + 0.3, "{at} is not behind the wall");
+        }
+    }
+
+    #[rstest]
+    #[case::a_wall_soldier_still_walks(true, Vec2::ZERO, false, true)]
+    #[case::the_walls_have_arrived(false, Vec2::ZERO, true, false)]
+    #[case::already_at_the_post(false, Vec2::new(3.0, 3.0), false, false)]
+    fn a_loose_soldier_goes_back_once_the_walls_have_arrived(
+        #[case] wall_walks: bool,
+        #[case] stands: Vec2,
+        #[case] goes: bool,
+        #[case] keeps_the_post: bool,
+    ) {
+        let mut app = app(open_ground());
+        let wall = two_deep(&mut app);
+        let walled = join(&mut app, Vec2::ZERO, wall, 0);
+        if wall_walks {
+            let mut soldier = app.world_mut().get_mut::<Soldier>(walled).unwrap();
+            soldier.route.push_back(Vec2::ONE);
+        }
+        let [id] = spawn_soldiers(&mut app, [stands]);
+        let post = Vec2::new(3.0, 3.0);
+        app.world_mut().entity_mut(id).insert(Post(post));
+
+        app.world_mut().run_system_once(return_to_posts).unwrap();
+
+        let back = soldier(&app, id).route.back().copied();
+        assert_eq!(back, goes.then_some(post));
+        assert_eq!(app.world().get::<Post>(id).is_some(), keeps_the_post);
+    }
+
+    #[rstest]
+    #[case::a_new_wall(true)]
+    #[case::a_move_order(false)]
+    fn a_new_order_takes_the_post_away(#[case] draws: bool) {
+        let mut app = app(open_ground());
+        let [id] = spawn_soldiers(&mut app, [Vec2::ZERO]);
+        app.world_mut()
+            .entity_mut(id)
+            .insert(Post(Vec2::new(3.0, 3.0)));
+
+        if draws {
+            draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
+        } else {
+            send(&mut app, &[id], Vec2::new(2.0, 0.0));
+        }
+
+        assert!(app.world().get::<Post>(id).is_none());
+    }
+
+    // The loose soldiers are faster than the wall, so they stand in its way before it arrives.
+    #[test]
+    fn loose_soldiers_in_the_way_of_a_wall_end_up_behind_it() {
+        let mut app = battlefield();
+        let ids = soldier_ids(&mut app);
+        draw_some(&mut app, &ids[..20], [-3.0, 11.0, 3.0, 11.0]);
+        run(&mut app, 30);
+        for &id in &ids {
+            app.world_mut().entity_mut(id).insert(Selected);
+        }
+
+        send(&mut app, &ids, Vec2::new(0.0, 5.0));
+        run(&mut app, 60);
+
+        assert_eq!(walking(&mut app), 0);
+        assert_eq!(out_of_place(&mut app).len(), 0);
+        let rear = ids[..20]
+            .iter()
+            .map(|&id| position(&app, id).y)
+            .fold(f32::MIN, f32::max);
+        for &id in &ids[20..] {
+            let at = position(&app, id);
+            assert!(at.y > rear - 0.3, "{at} is not behind {rear}");
+        }
+    }
+
+    #[test]
+    fn loose_soldiers_stand_beside_a_wall_with_no_room_behind_it() {
+        let mut app = battlefield();
+        let ids = soldier_ids(&mut app);
+        draw_some(&mut app, &ids[..20], [-3.0, 6.0, 3.0, 6.0]);
+        run(&mut app, 30);
+
+        // The rear rank is at the edge of the map.
+        send(&mut app, &ids, Vec2::new(0.0, 14.0));
+        run(&mut app, 60);
+
+        assert_near(front_middle(&app, ids[0]), Vec2::new(0.0, 14.0));
+        assert_eq!(walking(&mut app), 0);
+        for &id in &ids[20..] {
+            let at = position(&app, id);
+            assert!(at.y > 13.7, "{at} is in front of the wall");
         }
     }
 

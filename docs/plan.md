@@ -47,6 +47,7 @@ The demo works if:
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
 - The rear row starts in the middle and works out to the ends. A wall with too few soldiers is open at the ends of that row.
 - Soldiers stay in a wall until the player takes them out. A move order to only some of a wall takes those soldiers out, and they push past the ones who stay.
+- Soldiers sent along with a moving wall walk at its pace and gather behind it.
 - Walls that move together keep their arrangement. When one of them cannot fit, none moves.
 - A new wall leaves alone the ground that another wall stands on or steps up through. Its soldiers go further back.
 - A soldier who cannot get to their place stops after 10 seconds.
