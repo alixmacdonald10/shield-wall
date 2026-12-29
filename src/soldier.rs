@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use bevy::prelude::*;
 
 use crate::{
+    battle::{Health, Reload},
     map::TileMap,
     route::plan,
     settings::{Settings, TerrainSettings},
@@ -64,7 +65,11 @@ pub fn spawn_warband(
         );
     }
     for place in places {
-        commands.spawn(Soldier::at(place));
+        commands.spawn((
+            Soldier::at(place),
+            Health::full(settings.warband.health),
+            Reload::default(),
+        ));
     }
 }
 
@@ -115,6 +120,14 @@ mod tests {
         app.update();
         app.update();
 
+        let health = app.world().resource::<Settings>().warband.health;
+        let ready: Vec<f32> = app
+            .world_mut()
+            .query::<(&Health, &Reload, &Soldier)>()
+            .iter(app.world())
+            .map(|(health, ..)| health.left)
+            .collect();
+        assert_eq!(ready, [health; 5]);
         let soldiers = positions(&mut app);
         assert_eq!(soldiers.len(), 5);
         assert!(soldiers.contains(&Vec2::new(0.0, 6.0)), "{soldiers:?}");

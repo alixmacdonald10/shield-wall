@@ -3,6 +3,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
+    attack::{Attacking, Following},
     map::{BODY_RADIUS, TileMap},
     route::plan,
     settings::Settings,
@@ -74,6 +75,18 @@ impl Front {
     #[must_use]
     pub fn facing(&self) -> Vec2 {
         -self.along.perp()
+    }
+
+    /// A front of the same width with its middle at `middle`, facing `facing`, a unit vector.
+    #[must_use]
+    pub fn turned_to(&self, middle: Vec2, facing: Vec2) -> Self {
+        let along = facing.perp();
+        let half = f32::from(self.files - 1) * self.spacing / 2.0;
+        Self {
+            start: middle - along * half,
+            along,
+            ..*self
+        }
     }
 
     /// The same front, `offset` away.
@@ -266,7 +279,7 @@ pub fn order_wall<'a>(
 
 /// Gives each soldier the place of `wall` nearest to where `from` has them, and a route to it.
 /// A soldier who gets no place stops and leaves their wall. The `bool` is `InWall::formed`.
-fn take_places<'a>(
+pub(crate) fn take_places<'a>(
     commands: &mut Commands,
     settings: &Settings,
     (wall, places): (Entity, &[Place]),
@@ -281,7 +294,7 @@ fn take_places<'a>(
             Some((place, route))
         });
         let mut entity = commands.entity(id);
-        entity.remove::<Post>();
+        entity.remove::<(Post, Attacking)>();
         if let Some((place, route)) = way {
             soldier.route = route;
             entity.insert(InWall::new(wall, place, formed));
@@ -306,6 +319,9 @@ pub fn order_to_point<'a>(
     let chosen: Vec<_> = soldiers.into_iter().collect();
     let ids: Vec<Entity> = chosen.iter().map(|&(id, ..)| id).collect();
     let whole = standing.whole_walls(&ids);
+    for &(wall, _) in &whole {
+        commands.entity(wall).remove::<Following>();
+    }
     let mut held = standing.held_without(&ids);
     // The soldiers of each whole wall, and the others.
     let mut groups: Vec<Vec<(Entity, &mut Soldier, InWall)>> =
@@ -319,7 +335,7 @@ pub fn order_to_point<'a>(
         if let Some((group, member)) = whole_wall {
             groups[group].push((id, soldier, member));
         } else {
-            commands.entity(id).remove::<(InWall, Post)>();
+            commands.entity(id).remove::<(InWall, Post, Attacking)>();
             free.push((id, soldier));
         }
     }
@@ -703,6 +719,21 @@ mod tests {
         #[case] soldiers: usize,
     ) {
         assert!(Front::new(from, to, soldiers, 1.0).is_none());
+    }
+
+    #[rstest]
+    #[case::up_the_screen(Vec2::NEG_Y)]
+    #[case::down_the_screen(Vec2::Y)]
+    #[case::to_the_right(Vec2::X)]
+    #[case::at_a_slant(Vec2::new(-0.6, 0.8))]
+    fn a_turned_front_keeps_its_width(#[case] facing: Vec2) {
+        let front = Front::new(Vec2::ZERO, Vec2::X * 3.0, 4, 1.0).unwrap();
+
+        let turned = front.turned_to(Vec2::new(2.0, 1.0), facing);
+
+        assert_near(turned.facing(), facing);
+        assert_near(turned.middle(), Vec2::new(2.0, 1.0));
+        assert!((turned.start().distance(turned.end()) - 3.0).abs() < 1e-4);
     }
 
     #[test]

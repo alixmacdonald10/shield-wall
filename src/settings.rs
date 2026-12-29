@@ -16,6 +16,12 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_SOLDIERS: u16 = 200;
 const MAX_SOLDIER_SPEED: f32 = 20.0;
 const MAX_WALL_SPACING: f32 = 2.0;
+const MAX_GIANTS: u16 = 20;
+/// Shorter than this, and a giant cannot start a swing at a soldier who touches it.
+const MIN_GIANT_REACH: f32 = 1.2;
+const MAX_GIANT_REACH: f32 = 5.0;
+/// A giant sleeps at least this far off, so that no one can hit it before it wakes.
+const MIN_WAKE_DISTANCE: f32 = 2.0;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +61,11 @@ impl CameraSettings {
 pub struct WarbandSettings {
     pub soldiers: u16,
     pub speed: f32,
+    pub health: f32,
+    /// The health that one hit takes from a giant.
+    pub damage: f32,
+    /// The time from one hit to the next.
+    pub hit_seconds: f32,
 }
 
 impl WarbandSettings {
@@ -67,6 +78,52 @@ impl WarbandSettings {
             (
                 "warband.speed",
                 positive(self.speed) && self.speed <= MAX_SOLDIER_SPEED,
+            ),
+            ("warband.health", positive(self.health)),
+            ("warband.damage", positive(self.damage)),
+            ("warband.hit_seconds", positive(self.hit_seconds)),
+        ])
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GiantSettings {
+    pub count: u16,
+    pub speed: f32,
+    pub health: f32,
+    /// The health that one swing takes from each soldier in front.
+    pub damage: f32,
+    /// How far from the middle of the giant a swing reaches.
+    pub reach: f32,
+    /// The time from the start of a swing until it lands.
+    pub wind_up_seconds: f32,
+    /// The time after a swing before the giant walks again.
+    pub rest_seconds: f32,
+    /// A soldier this close to a giant wakes all of them.
+    pub wake_distance: f32,
+}
+
+impl GiantSettings {
+    fn validate(&self, run_speed: f32) -> Result<(), SettingsError> {
+        all_valid(&[
+            ("giants.count", (1..=MAX_GIANTS).contains(&self.count)),
+            // Not faster than a run, which sets the length of a movement step.
+            (
+                "giants.speed",
+                positive(self.speed) && self.speed <= run_speed,
+            ),
+            ("giants.health", positive(self.health)),
+            ("giants.damage", positive(self.damage)),
+            (
+                "giants.reach",
+                (MIN_GIANT_REACH..=MAX_GIANT_REACH).contains(&self.reach),
+            ),
+            ("giants.wind_up_seconds", positive(self.wind_up_seconds)),
+            ("giants.rest_seconds", positive(self.rest_seconds)),
+            (
+                "giants.wake_distance",
+                positive(self.wake_distance) && self.wake_distance >= MIN_WAKE_DISTANCE,
             ),
         ])
     }
@@ -136,6 +193,7 @@ impl WallSettings {
 struct SettingsFile {
     camera: CameraSettings,
     warband: WarbandSettings,
+    giants: GiantSettings,
     terrain: TerrainSettings,
     wall: WallSettings,
     map: MapSection,
@@ -151,6 +209,7 @@ struct MapSection {
 pub struct Settings {
     pub camera: CameraSettings,
     pub warband: WarbandSettings,
+    pub giants: GiantSettings,
     pub terrain: TerrainSettings,
     pub wall: WallSettings,
     pub map: TileMap,
@@ -163,11 +222,13 @@ impl Settings {
         let file: SettingsFile = toml::from_str(text)?;
         file.camera.validate()?;
         file.warband.validate()?;
+        file.giants.validate(file.warband.speed)?;
         file.terrain.validate()?;
         file.wall.validate(file.warband.speed)?;
         Ok(Self {
             camera: file.camera,
             warband: file.warband,
+            giants: file.giants,
             terrain: file.terrain,
             wall: file.wall,
             map: TileMap::parse(&file.map.rows)?,
@@ -258,6 +319,19 @@ pitch_degrees = 50.0
 [warband]
 soldiers = 30
 speed = 3.0
+health = 100.0
+damage = 10.0
+hit_seconds = 1.0
+
+[giants]
+count = 3
+speed = 2.0
+health = 800.0
+damage = 40.0
+reach = 1.8
+wind_up_seconds = 1.25
+rest_seconds = 1.5
+wake_distance = 10.5
 
 [terrain]
 bog_speed = 0.4
@@ -363,6 +437,22 @@ rows = """
     #[case::wall_faster_than_a_run("speed = 1.5", "speed = 3.1", ErrorCode::BadValue)]
     #[case::wall_speed_not_a_number("speed = 1.5", "speed = nan", ErrorCode::BadValue)]
     #[case::unknown_wall_key("[wall]", "[wall]\nextra = 1", ErrorCode::Syntax)]
+    #[case::no_health("health = 100.0", "health = 0.0", ErrorCode::BadValue)]
+    #[case::soldier_damage_not_a_number("damage = 10.0", "damage = nan", ErrorCode::BadValue)]
+    #[case::no_time_between_hits("hit_seconds = 1.0", "hit_seconds = 0.0", ErrorCode::BadValue)]
+    #[case::no_giants("count = 3", "count = 0", ErrorCode::BadValue)]
+    #[case::too_many_giants("count = 3", "count = 21", ErrorCode::BadValue)]
+    #[case::zero_giant_speed("speed = 2.0", "speed = 0.0", ErrorCode::BadValue)]
+    #[case::giant_faster_than_a_run("speed = 2.0", "speed = 3.1", ErrorCode::BadValue)]
+    #[case::no_giant_health("health = 800.0", "health = -1.0", ErrorCode::BadValue)]
+    #[case::endless_giant_damage("damage = 40.0", "damage = inf", ErrorCode::BadValue)]
+    #[case::reach_too_short("reach = 1.8", "reach = 1.1", ErrorCode::BadValue)]
+    #[case::reach_too_long("reach = 1.8", "reach = 5.1", ErrorCode::BadValue)]
+    #[case::no_wind_up("wind_up_seconds = 1.25", "wind_up_seconds = 0.0", ErrorCode::BadValue)]
+    #[case::no_rest("rest_seconds = 1.5", "rest_seconds = -1.5", ErrorCode::BadValue)]
+    #[case::wake_too_close("wake_distance = 10.5", "wake_distance = 1.9", ErrorCode::BadValue)]
+    #[case::wake_never_ends("wake_distance = 10.5", "wake_distance = inf", ErrorCode::BadValue)]
+    #[case::unknown_giant_key("[giants]", "[giants]\nextra = 1", ErrorCode::Syntax)]
     fn rejects_a_bad_file(#[case] old: &str, #[case] new: &str, #[case] code: ErrorCode) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -381,6 +471,12 @@ rows = """
     #[case::shields_touching("spacing = 0.65", "spacing = 0.6")]
     #[case::widest_wall("spacing = 0.65", "spacing = 2.0")]
     #[case::wall_as_fast_as_a_run("speed = 1.5", "speed = 3.0")]
+    #[case::one_giant("count = 3", "count = 1")]
+    #[case::most_giants("count = 3", "count = 20")]
+    #[case::giant_as_fast_as_a_run("speed = 2.0", "speed = 3.0")]
+    #[case::shortest_reach("reach = 1.8", "reach = 1.2")]
+    #[case::longest_reach("reach = 1.8", "reach = 5.0")]
+    #[case::closest_wake("wake_distance = 10.5", "wake_distance = 2.0")]
     fn accepts_values_inside_the_limits(#[case] old: &str, #[case] new: &str) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");

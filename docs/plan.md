@@ -33,6 +33,9 @@ The demo works if:
 - All soldiers start with the same health and stamina. Each soldier tracks their own values.
 - The player orders one soldier or a group.
 - A soldier hits any enemy in reach. A soldier does not chase without an order.
+- Right-click a giant to attack it. A loose soldier follows it until one of the two is dead. Soldiers taken from only some of a wall leave the wall and do the same.
+- A move order, a new wall or X ends an attack.
+- A bar shows the health of anyone who is hurt. The dead leave the map.
 
 ## Shield wall
 
@@ -44,7 +47,10 @@ The demo works if:
 - A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
-- From the front, a wall takes less damage and is harder to push back. Rows behind add to this.
+- Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers can reach it.
+- A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
+- From the front, a wall takes less damage. Rows behind add to this.
+- A wall of two ranks or more is braced: a swing knocks no one in it back. A wall of one rank is not.
 - A wall is weak from the sides and the rear.
 - A wall moves slowly. Select all of it and right-click to move it. It keeps its width and facing. Where water or another wall is in the way it squeezes in, and those who do not fit stand in rows behind. Draw a new line to turn or reshape it.
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
@@ -57,9 +63,10 @@ The demo works if:
 
 ## Giants
 
-- Giants wait across the river until a soldier comes close. Then all of them attack.
-- A giant walks to the nearest soldier. Giants use no formation.
-- A giant shows a wind-up, then swings. The swing hurts and knocks back every soldier in front.
+- Giants wait across the river until a soldier comes within 10 tiles. Then all of them attack, until the restart.
+- A giant walks to the soldier who is the shortest walk away. Giants use no formation.
+- A giant shows a wind-up, a red fan on the ground, then swings. The fan does not turn after the wind-up starts, so a soldier can step out of it.
+- The swing hurts every soldier in the fan. It also knocks back each one who is not in a braced wall.
 - A giant has much more health and strength than a soldier.
 - A hit from behind does extra damage to a giant.
 
@@ -80,7 +87,7 @@ The demo works if:
 | Left-click or drag    | Select              |
 | Right-click           | Move or attack      |
 | Right-drag            | Draw a wall         |
-| X                     | Leave the wall      |
+| X                     | Leave the wall, stop |
 | W, A, S, D            | Move the camera     |
 | Q, E                  | Turn the camera     |
 | Mouse wheel           | Zoom                |
@@ -129,7 +136,7 @@ Details: giants wake, chase and swing. Health, death, the end of the battle and 
 ### Stage 5
 
 Outcome: position and formation matter.
-Details: wall protection, knockback, hits from behind and deaths in the river.
+Details: wall protection, knockback (none in a braced wall), hits from behind and deaths in the river.
 
 ### Stage 6
 

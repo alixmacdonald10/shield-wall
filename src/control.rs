@@ -1,4 +1,4 @@
-//! The mouse and the cancel key: left selects, right moves or draws a shield wall, X breaks it up.
+//! The mouse and the cancel key: left selects, right moves, attacks or draws a shield wall, X stops.
 
 use bevy::{
     prelude::*,
@@ -7,6 +7,8 @@ use bevy::{
 };
 
 use crate::{
+    attack::{Attacking, order_attack},
+    giant::{GIANT_HEIGHT, GIANT_RADIUS, Giant, giant_centre},
     map::TileMap,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre},
@@ -143,13 +145,30 @@ fn under_pointer(
     map: &TileMap,
     soldiers: &Query<(Entity, &Soldier)>,
 ) -> Option<Entity> {
-    let cast = RayCast3d::from_ray(ray, f32::MAX);
     let half_width = SOLDIER_WIDTH / 2.0 + CLICK_PAD;
     let half_size = Vec3::new(half_width, SOLDIER_HEIGHT / 2.0, half_width);
-    soldiers
-        .iter()
-        .filter_map(|(entity, soldier)| {
-            let solid = Aabb3d::new(body_centre(map, soldier.position), half_size);
+    let boxes = soldiers.iter().map(|(entity, soldier)| {
+        let solid = Aabb3d::new(body_centre(map, soldier.position), half_size);
+        (entity, solid)
+    });
+    first_hit(ray, boxes)
+}
+
+/// The giant whose box the pointer ray meets first.
+fn giant_under(ray: Ray3d, map: &TileMap, giants: &Query<(Entity, &Giant)>) -> Option<Entity> {
+    let half_size = Vec3::new(GIANT_RADIUS, GIANT_HEIGHT / 2.0, GIANT_RADIUS);
+    let boxes = giants.iter().map(|(entity, giant)| {
+        let solid = Aabb3d::new(giant_centre(map, giant.position), half_size);
+        (entity, solid)
+    });
+    first_hit(ray, boxes)
+}
+
+/// The owner of the box that the ray meets first.
+fn first_hit(ray: Ray3d, boxes: impl Iterator<Item = (Entity, Aabb3d)>) -> Option<Entity> {
+    let cast = RayCast3d::from_ray(ray, f32::MAX);
+    boxes
+        .filter_map(|(entity, solid)| {
             cast.aabb_intersection_at(&solid)
                 .map(|distance| (entity, distance))
         })
@@ -158,7 +177,8 @@ fn under_pointer(
 }
 
 /// When the right button lifts, forms the selected soldiers into a wall on the drawn line. Without
-/// a line, or with too few of them for a wall, sends them to the ground under the pointer.
+/// a line, or with too few of them for a wall, sends them against the giant under the pointer, or
+/// else to the ground there.
 #[allow(clippy::too_many_arguments)] // A Bevy system takes one parameter for each thing it reads.
 pub fn order(
     mut commands: Commands,
@@ -167,6 +187,7 @@ pub fn order(
     camera: Single<(&Camera, &GlobalTransform)>,
     settings: Res<Settings>,
     standing: StandingWalls,
+    giants: Query<(Entity, &Giant)>,
     mut drag: ResMut<RightDrag>,
     mut selected: Query<(Entity, &mut Soldier, Option<&InWall>), With<Selected>>,
 ) {
@@ -184,32 +205,43 @@ pub fn order(
         return;
     }
     let (camera, view) = *camera;
-    let Some(target) = window
-        .cursor_position()
-        .and_then(|cursor| ground_under(camera, view, cursor))
-    else {
+    let Some(cursor) = window.cursor_position() else {
         return;
     };
     let soldiers = selected
         .iter_mut()
         .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
-    order_to_point(&mut commands, &settings, &standing, soldiers, target);
+    let giant = camera
+        .viewport_to_world(view, cursor)
+        .ok()
+        .and_then(|ray| giant_under(ray, &settings.map, &giants));
+    if let Some(giant) = giant {
+        order_attack(&mut commands, &standing, soldiers, giant);
+    } else if let Some(target) = ground_under(camera, view, cursor) {
+        order_to_point(&mut commands, &settings, &standing, soldiers, target);
+    }
 }
 
-/// X takes the selected soldiers out of their walls, and those on the way behind a wall stop too.
-/// They stand where they are.
-#[allow(clippy::type_complexity)] // The filter says which soldiers have a wall to cancel.
+/// X takes the selected soldiers out of their walls, and those who attack or are on the way behind a
+/// wall stop too. They stand where they are.
+#[allow(clippy::type_complexity)] // The filter says which soldiers have an order to cancel.
 pub fn cancel(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
-    mut selected: Query<(Entity, &mut Soldier), (With<Selected>, Or<(With<InWall>, With<Post>)>)>,
+    mut selected: Query<
+        (Entity, &mut Soldier),
+        (
+            With<Selected>,
+            Or<(With<InWall>, With<Post>, With<Attacking>)>,
+        ),
+    >,
 ) {
     if !keys.just_pressed(KeyCode::KeyX) {
         return;
     }
     for (id, mut soldier) in &mut selected {
         soldier.route.clear();
-        commands.entity(id).remove::<(InWall, Post)>();
+        commands.entity(id).remove::<(InWall, Post, Attacking)>();
     }
 }
 
@@ -227,6 +259,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        attack::Following,
         camera::CameraRig,
         wall::{Post, Wall},
     };
@@ -643,6 +676,73 @@ mod tests {
         point_at(&mut app, on_screen(Vec2::new(2.0, 0.0), 0.0));
         app.update();
         assert!(!line(&app));
+    }
+
+    fn right_click(app: &mut App, cursor: Vec2) {
+        frame(app, cursor, MouseButton::Right, true);
+        frame(app, cursor, MouseButton::Right, false);
+    }
+
+    /// A giant at `GIANT`, behind the three soldiers.
+    fn add_giant(app: &mut App) -> Entity {
+        app.world_mut().spawn(Giant::at(GIANT)).id()
+    }
+
+    const GIANT: Vec2 = Vec2::new(0.0, -3.0);
+
+    fn attacks(app: &App, soldiers: [Entity; 3]) -> [bool; 3] {
+        soldiers.map(|soldier| app.world().get::<Attacking>(soldier).is_some())
+    }
+
+    #[rstest]
+    #[case::the_middle(on_screen(GIANT, GIANT_HEIGHT / 2.0), true)]
+    #[case::the_head(on_screen(GIANT, GIANT_HEIGHT - 0.05), true)]
+    #[case::ground_beside_it(on_screen(Vec2::new(1.5, -3.0), 0.0), false)]
+    fn a_right_click_on_a_giant_attacks_it(#[case] cursor: Vec2, #[case] attack: bool) {
+        let (mut app, soldiers) = app();
+        add_giant(&mut app);
+        drag(&mut app, body(LEFT), body(LEFT));
+
+        right_click(&mut app, cursor);
+
+        assert_eq!(attacks(&app, soldiers), [attack, false, false]);
+        // A move order gives a route at once. An attack finds its route in the next step.
+        assert_eq!(moving(&app, soldiers), [!attack, false, false]);
+    }
+
+    #[test]
+    fn a_right_click_on_a_giant_with_a_whole_wall_selected_makes_the_wall_follow_it() {
+        let (mut app, soldiers) = walled();
+        let giant = add_giant(&mut app);
+
+        right_click(&mut app, on_screen(GIANT, GIANT_HEIGHT / 2.0));
+
+        assert_eq!(in_wall(&app, soldiers), [true; 3]);
+        assert_eq!(attacks(&app, soldiers), [false; 3]);
+        let following: Vec<Entity> = app
+            .world_mut()
+            .query::<&Following>()
+            .iter(app.world())
+            .map(|order| order.0)
+            .collect();
+        assert_eq!(following, [giant]);
+    }
+
+    #[test]
+    fn x_stops_an_attack() {
+        let (mut app, soldiers) = app();
+        add_giant(&mut app);
+        select_all(&mut app);
+        right_click(&mut app, on_screen(GIANT, GIANT_HEIGHT / 2.0));
+        for soldier in soldiers {
+            let mut soldier = app.world_mut().get_mut::<Soldier>(soldier).unwrap();
+            soldier.route.push_back(GIANT);
+        }
+
+        press(&mut app, KeyCode::KeyX);
+
+        assert_eq!(attacks(&app, soldiers), [false; 3]);
+        assert_eq!(moving(&app, soldiers), [false; 3]);
     }
 
     #[test]

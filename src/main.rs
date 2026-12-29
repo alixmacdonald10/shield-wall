@@ -1,6 +1,10 @@
+mod attack;
+mod battle;
+mod battle_view;
 mod camera;
 mod control;
 mod error;
+mod giant;
 mod map;
 mod map_view;
 mod movement;
@@ -14,9 +18,10 @@ mod wall_view;
 
 use std::path::Path;
 
-use bevy::prelude::*;
+use bevy::{gizmos::config::GizmoLineConfig, prelude::*};
 
 use crate::{
+    battle_view::BattleLines,
     control::{Drag, RightDrag},
     settings::{Settings, SettingsPath},
 };
@@ -41,7 +46,19 @@ fn main() -> AppExit {
             }),
             ..default()
         }))
-        .add_plugins(movement::MovementPlugin)
+        .add_plugins((movement::MovementPlugin, battle::BattlePlugin))
+        // Over the boxes, which would hide a health bar or a ring.
+        .insert_gizmo_config(
+            BattleLines,
+            GizmoConfig {
+                line: GizmoLineConfig {
+                    width: 4.0,
+                    ..default()
+                },
+                depth_bias: -1.0,
+                ..default()
+            },
+        )
         .insert_resource(SettingsPath(path))
         .insert_resource(settings)
         .init_resource::<Drag>()
@@ -52,25 +69,39 @@ fn main() -> AppExit {
                 camera::spawn_camera,
                 map_view::spawn_light,
                 soldier_view::spawn_drag_box,
+                battle_view::spawn_end_text,
             ),
         )
         .add_systems(
             Update,
             (
-                settings::reload_settings,
-                map_view::spawn_map.run_if(resource_changed::<Settings>),
-                soldier::spawn_warband.run_if(resource_changed::<Settings>),
-                camera::control_camera,
-                control::track_drag,
-                control::track_right_drag,
-                control::select,
-                control::cancel,
-                control::order,
-                soldier_view::dress_soldiers,
-                soldier_view::place_soldiers,
-                soldier_view::ring_selected,
-                wall_view::show_walls,
-                soldier_view::show_drag_box,
+                (
+                    settings::reload_settings,
+                    map_view::spawn_map.run_if(resource_changed::<Settings>),
+                    soldier::spawn_warband.run_if(resource_changed::<Settings>),
+                    giant::spawn_giants.run_if(resource_changed::<Settings>),
+                ),
+                (
+                    camera::control_camera,
+                    control::track_drag,
+                    control::track_right_drag,
+                    control::select,
+                    control::cancel,
+                    control::order,
+                ),
+                (
+                    soldier_view::dress_soldiers,
+                    soldier_view::place_soldiers,
+                    soldier_view::ring_selected,
+                    battle_view::dress_giants,
+                    battle_view::place_giants,
+                    battle_view::show_swings,
+                    battle_view::show_health,
+                    battle_view::ring_targets,
+                    battle_view::show_outcome,
+                    wall_view::show_walls,
+                    soldier_view::show_drag_box,
+                ),
             )
                 .chain(),
         )
