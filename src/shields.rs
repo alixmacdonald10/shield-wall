@@ -40,16 +40,20 @@ impl Shields {
     }
 }
 
-/// `shields` of soldiers who each come as their position and their place in a wall.
+/// `shields` of soldiers who each come as their position, their place in a wall and whether a swing
+/// has them in the air. One in the air is not in the ranks.
 #[must_use]
 pub fn shields_of<'a>(
-    soldiers: impl IntoIterator<Item = (Vec2, Option<&'a InWall>)>,
+    soldiers: impl IntoIterator<Item = (Vec2, Option<&'a InWall>, bool)>,
     walls: &Query<&Wall>,
     spacing: f32,
 ) -> Vec<Option<Shields>> {
     let ranks: Vec<_> = soldiers
         .into_iter()
-        .map(|(position, in_wall)| (position, member(in_wall, walls)))
+        .map(|(position, in_wall, in_air)| {
+            let in_wall = in_wall.filter(|_| !in_air);
+            (position, member(in_wall, walls))
+        })
         .collect();
     shields(&ranks, spacing)
 }

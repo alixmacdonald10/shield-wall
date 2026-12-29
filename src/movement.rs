@@ -299,7 +299,7 @@ fn march_step(
     let ranks = soldiers
         .iter()
         .zip(&positions)
-        .map(|((_, in_wall, ..), &position)| (position, in_wall));
+        .map(|((_, in_wall, _, knocked), &position)| (position, in_wall, knocked.is_some()));
     let locked: Vec<bool> = shields_of(ranks, walls, settings.wall.spacing)
         .iter()
         .map(Option::is_some)
@@ -761,16 +761,19 @@ mod tests {
     // Shields lock a wall, on the spot and on the march. A giant that is pressed into it gives all
     // the way.
     #[rstest]
-    #[case::on_their_places(0.0, 0.0, false, true, true)]
-    #[case::a_little_out(0.0, 0.3, false, true, true)]
-    #[case::on_the_march(5.0, 0.0, true, true, true)]
-    #[case::out_of_step_with_the_other(0.0, 0.6, false, true, false)]
-    #[case::still_on_the_way_to_join(5.0, 0.0, true, false, false)]
+    #[case::on_their_places(0.0, 0.0, false, true, false, true)]
+    #[case::a_little_out(0.0, 0.3, false, true, false, true)]
+    #[case::on_the_march(5.0, 0.0, true, true, false, true)]
+    #[case::out_of_step_with_the_other(0.0, 0.6, false, true, false, false)]
+    #[case::still_on_the_way_to_join(5.0, 0.0, true, false, false, false)]
+    // Thrown together, they still stand as their places put them.
+    #[case::thrown_by_a_swing(0.0, 0.0, false, true, true, false)]
     fn a_giant_cannot_push_a_soldier_who_is_in_the_ranks_of_a_wall(
         #[case] march: f32,
         #[case] out: f32,
         #[case] walks: bool,
         #[case] formed: bool,
+        #[case] in_air: bool,
         #[case] locked: bool,
     ) {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
@@ -791,7 +794,7 @@ mod tests {
             })
             .id();
         // Both have the same way still to go, and the first is `out` of step.
-        let [id, _] = [(0, -out), (1, 0.0)].map(|(place, out)| {
+        let both = [(0, -out), (1, 0.0)].map(|(place, out)| {
             let goal = places[place].position;
             let mut soldier = Soldier::at(goal + Vec2::new(out, march));
             if walks {
@@ -800,6 +803,19 @@ mod tests {
             let member = InWall::new(wall, place, formed);
             app.world_mut().spawn((soldier, member)).id()
         });
+        let [id, _] = both;
+        if in_air {
+            for thrown in both {
+                // A slide to where they are, so that only a push moves them.
+                let to = app.world().get::<Soldier>(thrown).unwrap().position;
+                let knocked = Knocked {
+                    to,
+                    left: 1.0,
+                    drowns: false,
+                };
+                app.world_mut().entity_mut(thrown).insert(knocked);
+            }
+        }
         let at = places[0].position + Vec2::new(-out, march);
         // A tenth of a tile into the soldier.
         let from = at - Vec2::Y * 0.7;

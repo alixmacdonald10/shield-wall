@@ -135,6 +135,7 @@ mod tests {
     use crate::{
         attack::{Following, order_attack},
         giant::{Act, spawn_giants},
+        knockback::Knocked,
         knockback::Splash,
         map::TileMap,
         movement::MovementPlugin,
@@ -520,10 +521,10 @@ mod tests {
             .run_system_once(
                 |settings: Res<Settings>,
                  walls: Query<&Wall>,
-                 soldiers: Query<(&Soldier, Option<&InWall>)>| {
+                 soldiers: Query<(&Soldier, Option<&InWall>, Has<Knocked>)>| {
                     let ranks = soldiers
                         .iter()
-                        .map(|(soldier, in_wall)| (soldier.position, in_wall));
+                        .map(|(soldier, in_wall, in_air)| (soldier.position, in_wall, in_air));
                     shields_of(ranks, &walls, settings.wall.spacing)
                         .iter()
                         .flatten()
@@ -716,12 +717,29 @@ mod tests {
         assert!(turns < 6, "{turns}");
     }
 
+    // Those who are thrown together still stand as their places put them. They must not carry a
+    // giant behind them along.
+    #[test]
+    fn soldiers_who_are_thrown_together_leave_a_giant_behind_them_where_it_is() {
+        let mut app = wall_on_open_ground(19.0);
+        let start = Vec2::new(1.0, 6.9);
+        let behind = statue(&mut app, start);
+        swinger(&mut app, Vec2::new(0.0, 5.1), Vec2::Y);
+
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let now = app.world().get::<Giant>(behind).unwrap().position;
+        assert!(now.distance(start) < 0.3, "{}", now.distance(start));
+    }
+
     // The whole chain: a swing throws a soldier at the river. They are gone if they get there, and
     // live if others on the bank stop them on dry ground.
     #[rstest]
     #[case::from_the_bank(Vec2::new(-4.0, -4.0), Vec2::new(-3.0, -4.0), false)]
     #[case::behind_their_comrades(Vec2::new(0.31, -0.35), Vec2::new(-0.31, -0.35), true)]
-    fn a_soldier_who_is_knocked_into_the_river_dies(
+    fn a_soldier_who_is_thrown_at_the_river_dies_only_if_they_get_there(
         #[case] second: Vec2,
         #[case] third: Vec2,
         #[case] lives: bool,

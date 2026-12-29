@@ -69,6 +69,7 @@ type Target = (
     &'static Soldier,
     &'static mut Health,
     Option<&'static InWall>,
+    Has<Knocked>,
 );
 
 /// What a giant does now.
@@ -165,9 +166,9 @@ fn land_swing(
     let numbers = &settings.giants;
     let ranks = soldiers
         .iter()
-        .map(|(_, soldier, _, in_wall)| (soldier.position, in_wall));
+        .map(|(_, soldier, _, in_wall, in_air)| (soldier.position, in_wall, in_air));
     let covers = shields_of(ranks, walls, settings.wall.spacing);
-    for ((id, soldier, mut health, _), cover) in soldiers.iter_mut().zip(covers) {
+    for ((id, soldier, mut health, ..), cover) in soldiers.iter_mut().zip(covers) {
         if !in_swing(from, facing, soldier.position, numbers.reach) {
             continue;
         }
@@ -605,18 +606,31 @@ mod tests {
 
     // A swing does 40, shields let half of it through, and each soldier more in a column halves that.
     #[rstest]
-    #[case::one_rank(&[(0, 0), (0, 1)], true, true, 80.0)]
-    #[case::two_ranks(&[(0, 0), (1, 0)], true, true, 90.0)]
-    #[case::from_behind(&[(0, 0), (1, 0)], false, true, 60.0)]
-    #[case::not_yet_joined(&[(0, 0), (1, 0)], true, false, 60.0)]
+    #[case::one_rank(&[(0, 0), (0, 1)], true, true, false, 80.0)]
+    #[case::two_ranks(&[(0, 0), (1, 0)], true, true, false, 90.0)]
+    #[case::from_behind(&[(0, 0), (1, 0)], false, true, false, 60.0)]
+    #[case::not_yet_joined(&[(0, 0), (1, 0)], true, false, false, 60.0)]
+    #[case::in_the_air_from_an_earlier_swing(&[(0, 0), (1, 0)], true, true, true, 60.0)]
     fn shields_take_most_of_a_swing_from_the_front(
         #[case] places: &[(u16, u16)],
         #[case] facing_the_giant: bool,
         #[case] formed: bool,
+        #[case] in_air: bool,
         #[case] left: f32,
     ) {
         let mut app = app(&open_ground());
         let wall = wall_before_a_giant(&mut app, places, facing_the_giant, formed);
+        if in_air {
+            for &id in &wall {
+                let to = app.world().get::<Soldier>(id).unwrap().position;
+                let knocked = Knocked {
+                    to,
+                    left: 1.0,
+                    drowns: false,
+                };
+                app.world_mut().entity_mut(id).insert(knocked);
+            }
+        }
 
         swing(&mut app);
 

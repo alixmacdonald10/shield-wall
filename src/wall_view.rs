@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use crate::{
     battle_view::BattleLines,
     control::RightDrag,
+    knockback::Knocked,
     map::BODY_RADIUS,
     settings::Settings,
     shields::shields_of,
@@ -24,14 +25,14 @@ const SHIELD_HALF_WIDTH: f32 = 0.24;
 pub fn show_shields(
     settings: Res<Settings>,
     walls: Query<&Wall>,
-    soldiers: Query<(&Soldier, Option<&InWall>)>,
+    soldiers: Query<(&Soldier, Option<&InWall>, Has<Knocked>)>,
     mut gizmos: Gizmos<BattleLines>,
 ) {
     let ranks = soldiers
         .iter()
-        .map(|(soldier, in_wall)| (soldier.position, in_wall));
+        .map(|(soldier, in_wall, in_air)| (soldier.position, in_wall, in_air));
     let covers = shields_of(ranks, &walls, settings.wall.spacing);
-    for ((soldier, _), cover) in soldiers.iter().zip(covers) {
+    for ((soldier, ..), cover) in soldiers.iter().zip(covers) {
         let Some(cover) = cover else {
             continue;
         };

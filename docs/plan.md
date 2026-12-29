@@ -71,7 +71,7 @@ The demo works if:
 - Giants wait across the river until a soldier comes within 10 tiles. Then all of them attack, until the restart.
 - A giant walks to the soldier who is the shortest walk away. It walks up until it all but touches them, then swings. Giants use no formation.
 - A giant shows a wind-up, a red fan on the ground, then swings. The fan does not turn after the wind-up starts, so a soldier can step out of it.
-- The swing hurts every soldier in the fan. It also knocks back each one who is not braced. A soldier of a wall walks back, one with an order carries on with it, and any other stays where they land. One knocked into deep water dies. One whom others stop on dry ground, short of the water, lives. Nothing stops a soldier in the air: they pass comrades and giants on the way.
+- The swing hurts every soldier in the fan. It also knocks back each one who is not braced. A soldier of a wall walks back, one with an order carries on with it, and any other stays where they land. One knocked into deep water dies. One whom others stop on dry ground, short of the water, lives. Soldiers and giants in the way push a thrown soldier, as they push anyone. A soldier in the air is not in the ranks.
 - A giant has much more health and strength than a soldier.
 - A giant faces the way that it walks, and does not turn while it swings or rests. A face on its box shows the way.
 - A hit from behind, within 60 degrees of straight behind, does extra damage to a giant. Its thrust shows in red.
