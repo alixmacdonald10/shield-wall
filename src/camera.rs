@@ -225,6 +225,8 @@ mod tests {
                     wind_up_seconds: 1.0,
                     rest_seconds: 1.0,
                     wake_distance: 10.0,
+                    knockback: 1.0,
+                    back_damage: 2.0,
                 },
                 terrain: TerrainSettings {
                     bog_speed: 1.0,
@@ -233,6 +235,8 @@ mod tests {
                 wall: WallSettings {
                     spacing: 1.0,
                     speed: 1.0,
+                    front_damage: 0.5,
+                    depth_damage: 0.5,
                 },
                 map: TileMap::parse(&rows).unwrap(),
             })

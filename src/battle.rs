@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use crate::{
     attack::{follow, pursue},
     giant::{GIANT_RADIUS, Giant, drive_giants, wake_giants},
+    knockback::land,
     map::BODY_RADIUS,
     movement::march,
     settings::Settings,
@@ -40,7 +41,7 @@ pub enum Outcome {
 }
 
 /// Runs the battle: the attack orders and the giants before each step of movement, then the hits of
-/// the soldiers and the deaths after it.
+/// the soldiers, the deaths and the end of each slide after it.
 pub struct BattlePlugin;
 
 impl Plugin for BattlePlugin {
@@ -51,7 +52,7 @@ impl Plugin for BattlePlugin {
                 (pursue, follow, wake_giants, drive_giants)
                     .chain()
                     .before(close_ranks),
-                (strike, bury).chain().after(march),
+                (strike, bury, land).chain().after(march),
             ),
         );
     }
@@ -101,9 +102,14 @@ pub fn strike(
         let living = giants
             .iter_mut()
             .filter(|(_, health)| health.left > 0.0)
-            .map(|(giant, health)| (giant.position, health));
-        if let Some(mut health) = nearest_in_reach(soldier.position, living) {
-            health.left -= settings.warband.damage;
+            .map(|(giant, health)| (giant.position, (giant, health)));
+        if let Some((giant, mut health)) = nearest_in_reach(soldier.position, living) {
+            let times = if giant.behind(soldier.position) {
+                settings.giants.back_damage
+            } else {
+                1.0
+            };
+            health.left -= settings.warband.damage * times;
             reload.0 = settings.warband.hit_seconds;
         }
     }
@@ -128,10 +134,13 @@ mod tests {
     use super::*;
     use crate::{
         attack::{Following, order_attack},
-        giant::spawn_giants,
+        giant::{Act, spawn_giants},
+        knockback::Splash,
+        map::TileMap,
         movement::MovementPlugin,
+        shields::shields_of,
         soldier::spawn_warband,
-        wall::{InWall, StandingWalls, Wall, order_wall},
+        wall::{InWall, StandingWalls, Wall, order_to_point, order_wall},
     };
 
     #[rstest]
@@ -151,6 +160,7 @@ mod tests {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
         settings.warband.damage = 10.0;
         settings.warband.hit_seconds = 1.0;
+        settings.giants.back_damage = 2.0;
         settings
     }
 
@@ -195,6 +205,21 @@ mod tests {
         assert!((left(&app, id) - health).abs() < 1e-4, "{}", left(&app, id));
     }
 
+    #[rstest]
+    #[case::from_behind(Vec2::NEG_X, 80.0)]
+    #[case::from_in_front(Vec2::X, 90.0)]
+    #[case::from_the_side(Vec2::Y, 90.0)]
+    fn a_hit_from_behind_does_more(#[case] side: Vec2, #[case] health: f32) {
+        let mut app = app();
+        let id = giant(&mut app, Vec2::ZERO, 100.0);
+        app.world_mut().get_mut::<Giant>(id).unwrap().facing = Vec2::X;
+        soldier(&mut app, side);
+
+        strike_after(&mut app, 0.1);
+
+        assert!((left(&app, id) - health).abs() < 1e-4, "{}", left(&app, id));
+    }
+
     #[test]
     fn a_soldier_waits_between_two_hits() {
         let mut app = app();
@@ -215,6 +240,8 @@ mod tests {
         let dead = giant(&mut app, Vec2::new(0.8, 0.0), 0.0);
         let far = giant(&mut app, Vec2::new(-1.0, 0.0), 100.0);
         let near = giant(&mut app, Vec2::new(0.0, 0.9), 100.0);
+        // It faces the soldier, so that the hit is not one from behind.
+        app.world_mut().get_mut::<Giant>(near).unwrap().facing = Vec2::NEG_Y;
         soldier(&mut app, Vec2::ZERO);
 
         strike_after(&mut app, 0.1);
@@ -439,6 +466,182 @@ mod tests {
         }
     }
 
+    /// Draws a wall for all soldiers: a line `width` tiles wide at this height, that faces up.
+    fn order_line(app: &mut App, width: f32, y: f32) {
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    let middle = Vec2::new(-0.5, y);
+                    let half = Vec2::X * width / 2.0;
+                    let (from, to) = (middle - half, middle + half);
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+    }
+
+    /// The 30 soldiers as a wall in front of the warband, on open ground without giants. A line
+    /// `width` tiles wide gives the depth.
+    fn wall_on_open_ground(width: f32) -> App {
+        let mut app = battle();
+        let rows = format!("{}\n", ".".repeat(40)).repeat(30);
+        app.world_mut().resource_mut::<Settings>().map = TileMap::parse(&rows).unwrap();
+        for giant in giants(&mut app) {
+            app.world_mut().despawn(giant);
+        }
+        order_line(&mut app, width, 6.0);
+        run(&mut app, 20);
+        app
+    }
+
+    /// A giant just in front of the middle of that wall, about to swing at it.
+    fn swinger(app: &mut App, position: Vec2, facing: Vec2) -> Entity {
+        let mut giant = Giant::at(position);
+        giant.act = Act::WindingUp { left: 0.05 };
+        giant.facing = facing;
+        let health = app.world().resource::<Settings>().giants.health;
+        app.world_mut().spawn((giant, Health::full(health))).id()
+    }
+
+    fn shielded(app: &mut App) -> usize {
+        app.world_mut()
+            .run_system_once(
+                |settings: Res<Settings>,
+                 walls: Query<&Wall>,
+                 soldiers: Query<(&Soldier, Option<&InWall>)>| {
+                    let ranks = soldiers
+                        .iter()
+                        .map(|(soldier, in_wall)| (soldier.position, in_wall));
+                    shields_of(ranks, &walls, settings.wall.spacing)
+                        .iter()
+                        .flatten()
+                        .count()
+                },
+            )
+            .unwrap()
+    }
+
+    fn out_of_place(app: &mut App) -> usize {
+        app.world_mut()
+            .query::<(&Soldier, &InWall)>()
+            .iter(app.world())
+            .filter(|(soldier, member)| {
+                let wall = app.world().get::<Wall>(member.wall).unwrap();
+                soldier
+                    .position
+                    .distance(wall.places[member.place].position)
+                    > 0.35
+            })
+            .count()
+    }
+
+    fn send(app: &mut App, target: Vec2) {
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    order_to_point(&mut commands, &settings, &standing, ordered, target);
+                },
+            )
+            .unwrap();
+    }
+
+    #[rstest]
+    #[case::forwards(Vec2::new(0.0, 0.0))]
+    #[case::backwards(Vec2::new(0.0, 11.0))]
+    #[case::sideways(Vec2::new(9.0, 6.0))]
+    #[case::at_a_slant(Vec2::new(-8.0, 1.0))]
+    fn a_wall_keeps_its_shields_on_the_march(#[case] target: Vec2) {
+        let mut app = wall_on_open_ground(6.0);
+        assert_eq!(shielded(&mut app), 30, "before the march");
+
+        send(&mut app, target);
+
+        for step in 0..100 {
+            app.update();
+            assert_eq!(shielded(&mut app), 30, "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_wall_of_one_rank_is_knocked_back_and_walks_up_again() {
+        let mut app = wall_on_open_ground(19.0);
+        swinger(&mut app, Vec2::new(0.0, 5.1), Vec2::Y);
+
+        for _ in 0..3 {
+            app.update();
+        }
+        let thrown = out_of_place(&mut app);
+        for giant in giants(&mut app) {
+            app.world_mut().despawn(giant);
+        }
+        run(&mut app, 6);
+
+        assert!(thrown >= 3, "{thrown}");
+        assert_eq!(out_of_place(&mut app), 0);
+        assert_eq!(shielded(&mut app), 30);
+    }
+
+    #[test]
+    fn a_wall_of_three_ranks_is_not_knocked_back() {
+        let mut app = wall_on_open_ground(6.0);
+        let giant = swinger(&mut app, Vec2::new(0.0, 5.1), Vec2::Y);
+
+        for step in 0..3 {
+            app.update();
+            assert_eq!(out_of_place(&mut app), 0, "step {step}");
+        }
+
+        let hurt = app
+            .world_mut()
+            .query_filtered::<&Health, With<Soldier>>()
+            .iter(app.world())
+            .filter(|health| health.left < health.full)
+            .count();
+        assert!(hurt >= 3, "{hurt}");
+        assert!(app.world().get_entity(giant).is_ok());
+    }
+
+    // The whole chain: a swing throws a soldier into the river, and they are gone.
+    #[test]
+    fn a_soldier_who_is_knocked_into_the_river_dies() {
+        let mut app = battle();
+        let grass = ".".repeat(10) + "\n";
+        let water = "~".repeat(10) + "\n";
+        let rows = [grass.repeat(5), water.repeat(5)].concat();
+        app.world_mut().resource_mut::<Settings>().map = TileMap::parse(&rows).unwrap();
+        for giant in giants(&mut app) {
+            app.world_mut().despawn(giant);
+        }
+        let ids = soldiers(&mut app);
+        for &id in &ids[2..] {
+            app.world_mut().despawn(id);
+        }
+        // One at the water, and one far off.
+        app.world_mut().get_mut::<Soldier>(ids[0]).unwrap().position = Vec2::new(0.0, -0.5);
+        app.world_mut().get_mut::<Soldier>(ids[1]).unwrap().position = Vec2::new(-4.0, -4.0);
+        swinger(&mut app, Vec2::new(0.0, -1.5), Vec2::Y);
+
+        run(&mut app, 1);
+
+        assert_eq!(soldiers(&mut app), [ids[1]]);
+        assert_eq!(
+            app.world_mut().query::<&Splash>().iter(app.world()).count(),
+            1
+        );
+    }
+
     /// Sends the soldiers against the giant in the middle, then against each one that is left.
     fn charge(app: &mut App, count: usize) -> Option<Outcome> {
         let chosen: Vec<Entity> = soldiers(app).into_iter().take(count).collect();
@@ -469,13 +672,60 @@ mod tests {
         outcome(soldiers(app).len(), giants(app).len())
     }
 
+    // A loose group that charges straight in loses, the whole warband too.
     #[rstest]
-    #[case::the_whole_warband_wins(30, Outcome::Victory)]
-    #[case::a_few_lose(8, Outcome::Defeat)]
-    fn a_charge_ends_the_battle(#[case] count: usize, #[case] ends: Outcome) {
+    #[case::the_whole_warband(30)]
+    #[case::a_few(8)]
+    fn a_loose_charge_loses(#[case] count: usize) {
         let mut app = battle();
+        let health = app.world().resource::<Settings>().giants.health;
 
-        assert_eq!(charge(&mut app, count), Some(ends));
+        assert_eq!(charge(&mut app, count), Some(Outcome::Defeat));
+
+        if count == 30 {
+            let left = app
+                .world_mut()
+                .query_filtered::<&Health, With<Giant>>()
+                .iter(app.world())
+                .map(|health| health.left)
+                .sum::<f32>();
+            // They take at least one giant with them.
+            assert!(left <= health * 2.0, "{left}");
+        }
+    }
+
+    /// The warband as a wall `width` tiles wide at the south end of the crossing, which stands
+    /// there. Then the giants wake. Gives the soldiers who are left when the battle ends.
+    fn stand_at_the_crossing(width: f32) -> (Option<Outcome>, usize) {
+        let mut app = battle();
+        order_line(&mut app, width, 3.0);
+        run(&mut app, 25);
+        for mut giant in app
+            .world_mut()
+            .query::<&mut Giant>()
+            .iter_mut(app.world_mut())
+        {
+            giant.act = Act::Walking { look_in: 0.0 };
+        }
+        for _ in 0..150 {
+            if outcome(soldiers(&mut app).len(), giants(&mut app).len()).is_some() {
+                break;
+            }
+            run(&mut app, 1);
+        }
+        let left = soldiers(&mut app).len();
+        (outcome(left, giants(&mut app).len()), left)
+    }
+
+    // Depth counts for more than width: the same soldiers in one thin line fare far worse.
+    #[test]
+    fn a_deep_wall_at_the_crossing_wins() {
+        let (deep, deep_left) = stand_at_the_crossing(6.0);
+        let (_, thin_left) = stand_at_the_crossing(19.0);
+
+        assert_eq!(deep, Some(Outcome::Victory));
+        assert!(deep_left >= 27, "{deep_left}");
+        assert!(thin_left + 8 <= deep_left, "{thin_left} and {deep_left}");
     }
 
     // 15 seconds of battle, from the charge to the first dead.

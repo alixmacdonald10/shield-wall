@@ -1,5 +1,5 @@
-//! Draws the giants, the fan of a swing, the thrusts of the soldiers, the health bars, the ring
-//! round a target and the end of the battle.
+//! Draws the giants, the fan of a swing, the thrusts of the soldiers, the splash of a drowned
+//! soldier, the health bars, the ring round a target and the end of the battle.
 
 use std::{f32::consts::FRAC_PI_2, iter};
 
@@ -9,6 +9,7 @@ use crate::{
     attack::{Attacking, Following},
     battle::{Health, Outcome, Reload, nearest_in_reach, outcome},
     giant::{Act, GIANT_HEIGHT, GIANT_RADIUS, Giant, SWING_HALF_ANGLE, giant_centre},
+    knockback::Splash,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, Selected, Soldier},
     wall::InWall,
@@ -27,6 +28,9 @@ const STAB_SECONDS: f32 = 0.2;
 const STAB_RISE: f32 = 0.5;
 /// The number of straight lines in the round edge of a fan.
 const FAN_STEPS: u16 = 12;
+/// The seconds that a splash stays, and how wide its ring gets, in tiles.
+const SPLASH_SECONDS: f32 = 1.0;
+const SPLASH_RADIUS: f32 = 0.8;
 
 /// The lines of the battle. They are thick, and show in front of the boxes.
 #[derive(Default, Reflect, GizmoConfigGroup)]
@@ -54,7 +58,7 @@ pub fn spawn_end_text(mut commands: Commands) {
     ));
 }
 
-/// Gives each new giant its box.
+/// Gives each new giant its box, with a face on the front.
 pub fn dress_giants(
     mut commands: Commands,
     new_giants: Query<Entity, Added<Giant>>,
@@ -74,16 +78,30 @@ pub fn dress_giants(
         perceptual_roughness: 0.9,
         ..default()
     });
+    // It juts out at the top, so that it shows from above whichever way the giant is turned.
+    let face = meshes.add(Cuboid::new(1.4 * GIANT_RADIUS, 0.4, 0.4));
+    let dark = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.16, 0.11, 0.13),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
     for giant in &new_giants {
         commands
             .entity(giant)
-            .insert((Mesh3d(body.clone()), MeshMaterial3d(skin.clone())));
+            .insert((Mesh3d(body.clone()), MeshMaterial3d(skin.clone())))
+            .with_child((
+                Mesh3d(face.clone()),
+                MeshMaterial3d(dark.clone()),
+                // A look turns the negative Z of a box to the front.
+                Transform::from_xyz(0.0, GIANT_HEIGHT / 2.0, -GIANT_RADIUS),
+            ));
     }
 }
 
 pub fn place_giants(settings: Res<Settings>, mut giants: Query<(&Giant, &mut Transform)>) {
     for (giant, mut transform) in &mut giants {
         transform.translation = giant_centre(&settings.map, giant.position);
+        transform.look_to(Vec3::new(giant.facing.x, 0.0, giant.facing.y), Vec3::Y);
     }
 }
 
@@ -107,11 +125,11 @@ pub fn show_swings(
     mut gizmos: Gizmos<BattleLines>,
 ) {
     for giant in &giants {
-        let Act::WindingUp { facing, .. } = giant.act else {
+        if !matches!(giant.act, Act::WindingUp { .. }) {
             continue;
-        };
+        }
         let height = settings.map.ground_height(giant.position) + GROUND_LIFT;
-        let points = fan_outline(giant.position, facing, settings.giants.reach);
+        let points = fan_outline(giant.position, giant.facing, settings.giants.reach);
         gizmos.linestrip(
             points
                 .into_iter()
@@ -121,7 +139,7 @@ pub fn show_swings(
     }
 }
 
-/// Shows a thrust from each soldier who has just hit a giant.
+/// Shows a thrust from each soldier who has just hit a giant, red for a hit from behind.
 pub fn show_stabs(
     settings: Res<Settings>,
     soldiers: Query<(&Soldier, &Reload)>,
@@ -135,17 +153,47 @@ pub fn show_stabs(
             continue;
         }
         let at = soldier.position;
-        let Some(giant) = nearest_in_reach(at, giants.iter().map(|g| (g.position, g.position)))
-        else {
+        let Some(giant) = nearest_in_reach(at, giants.iter().map(|g| (g.position, g))) else {
             continue;
+        };
+        let color = if giant.behind(at) {
+            Color::srgb(1.0, 0.35, 0.0)
+        } else {
+            Color::srgb(1.0, 0.95, 0.6)
         };
         // Over the shield and into the giant. A line that stops at its side is too short to see.
         let height = settings.map.ground_height(at) + SOLDIER_HEIGHT;
         gizmos.line(
             Vec3::new(at.x, height, at.y),
-            Vec3::new(giant.x, height + STAB_RISE, giant.y),
-            Color::srgb(1.0, 0.95, 0.6),
+            Vec3::new(giant.position.x, height + STAB_RISE, giant.position.y),
+            color,
         );
+    }
+}
+
+/// Shows rings that grow where a soldier went under.
+pub fn show_splashes(
+    mut commands: Commands,
+    time: Res<Time>,
+    settings: Res<Settings>,
+    mut splashes: Query<(Entity, &mut Splash)>,
+    mut gizmos: Gizmos<BattleLines>,
+) {
+    for (id, mut splash) in &mut splashes {
+        splash.age += time.delta_secs();
+        if splash.age > SPLASH_SECONDS {
+            commands.entity(id).despawn();
+            continue;
+        }
+        let height = settings.map.ground_height(splash.at) + GROUND_LIFT;
+        let centre = Isometry3d::new(
+            Vec3::new(splash.at.x, height, splash.at.y),
+            Quat::from_rotation_x(FRAC_PI_2),
+        );
+        let radius = SPLASH_RADIUS * splash.age / SPLASH_SECONDS;
+        for ring in [radius, radius / 2.0] {
+            gizmos.circle(centre, ring + 0.15, Color::srgb(0.85, 0.95, 1.0));
+        }
     }
 }
 

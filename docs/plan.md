@@ -35,7 +35,7 @@ The demo works if:
 - A soldier hits any enemy in reach, and a short line shows each hit. A soldier does not chase without an order.
 - Right-click a giant to attack it. A loose soldier follows it until one of the two is dead. Soldiers taken from only some of a wall leave the wall and do the same.
 - A move order, a new wall or X ends an attack.
-- A bar shows the health of anyone who is hurt. The dead leave the map.
+- A bar shows the health of anyone who is hurt. The dead leave the map. A splash shows where a soldier drowned.
 
 ## Shield wall
 
@@ -49,11 +49,13 @@ The demo works if:
 - If the line is too long for the soldiers, the wall stops where the soldiers run out.
 - Right-click a giant with all of a wall selected, and the wall follows it as one block. It turns to face the giant, and holds still while one of its soldiers, on their place, can reach it, unless the giant is behind the wall. Walls that attack the same giant stand side by side in one line, in the order that they stood, so a wall behind another comes up beside it.
 - A wall without an order holds its ground. It does not turn, step up or chase. Those beside a giant stab it.
-- Shields lock a wall: a giant cannot push a soldier who stands at their place in one. Your own soldiers can still push past. A soldier who is away from their place, as in a wall on the march, is not locked.
+- A soldier is in the ranks of their wall when they have joined it and have a comrade beside them, in front or behind, where their places put them. This holds while the wall stands and while it marches. One on the way to join, out of step or alone is not in the ranks.
+- Shields lock the ranks: a giant cannot push them. A wall on the march shoves a giant along. Your own soldiers can still push past.
 - A wall is disciplined: it keeps its ranks. Later, when soldiers have morale or fear, low morale or high fear could break it up.
-- From the front, a wall takes less damage. Rows behind add to this.
-- A wall of two ranks or more is braced: a swing knocks no one in it back. A wall of one rank is not.
-- A wall is weak from the sides and the rear.
+- From the front, a soldier in the ranks takes much less damage. Each soldier more in their column cuts it again. The front is within 60 degrees of the way the wall faces, as seen from the soldier.
+- A column of two or more is braced: a swing knocks no one in it back, from any side. A soldier with no one in front or behind is not braced, even in a wall that is deep elsewhere.
+- A wall is weak from the sides and the rear: shields do nothing there.
+- A line at the front of a soldier in the ranks shows their shield: blue, or white when braced.
 - A wall moves slowly. Select all of it and right-click to move it. It keeps its width and facing. Where water or another wall is in the way it squeezes in, and those who do not fit stand in rows behind. Draw a new line to turn or reshape it.
 - A knocked-back soldier returns to their place. A soldier from behind fills the place of a dead soldier.
 - The rear row starts in the middle and works out to the ends. A wall with too few soldiers is open at the ends of that row.
@@ -68,9 +70,10 @@ The demo works if:
 - Giants wait across the river until a soldier comes within 10 tiles. Then all of them attack, until the restart.
 - A giant walks to the soldier who is the shortest walk away. It walks up until it all but touches them, then swings. Giants use no formation.
 - A giant shows a wind-up, a red fan on the ground, then swings. The fan does not turn after the wind-up starts, so a soldier can step out of it.
-- The swing hurts every soldier in the fan. It also knocks back each one who is not in a braced wall.
+- The swing hurts every soldier in the fan. It also knocks back each one who is not braced. A soldier of a wall walks back, one with an order carries on with it, and any other stays where they land. One knocked into deep water dies.
 - A giant has much more health and strength than a soldier.
-- A hit from behind does extra damage to a giant.
+- A giant faces the way that it walks, and does not turn while it swings or rests. A face on its box shows the way.
+- A hit from behind, within 60 degrees of straight behind, does extra damage to a giant. Its thrust shows in red.
 
 ## Stamina and rotation
 
@@ -140,7 +143,7 @@ Details: giants wake, chase and swing. Health, death, the end of the battle and 
 Outcome: position and formation matter.
 Details: wall protection, knockback (none in a braced wall), hits from behind and deaths in the river.
 
-TODO, from playing stage 4: a wall gives no protection yet, so it mostly loses, and the giants feel too strong. Protection must be a large defence buff, which is the whole point of a shield wall. Depth must count for more than width: now a very wide, thin wall does best. Set the strength of the giants again once walls protect.
+Protection is a large defence buff, which is the whole point of a shield wall, and depth counts for more than width. The giants are set so that a deep wall that stands at the crossing wins, a loose charge loses, and the same soldiers in one thin line fare far worse.
 
 ### Stage 6
 

@@ -5,11 +5,13 @@ mod camera;
 mod control;
 mod error;
 mod giant;
+mod knockback;
 mod map;
 mod map_view;
 mod movement;
 mod route;
 mod settings;
+mod shields;
 mod soldier;
 mod soldier_view;
 mod spots;
@@ -91,10 +93,12 @@ fn main() -> AppExit {
                     battle_view::place_giants,
                     battle_view::show_swings,
                     battle_view::show_stabs,
+                    battle_view::show_splashes,
                     battle_view::show_health,
                     battle_view::ring_targets,
                     battle_view::show_outcome,
                     wall_view::show_walls,
+                    wall_view::show_shields,
                     soldier_view::show_drag_box,
                 )
                     .chain(),

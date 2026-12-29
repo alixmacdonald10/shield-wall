@@ -18,12 +18,14 @@ hit_seconds = 1.0           # the time from one hit to the next
 [giants]
 count = 3                   # 1 to 20
 speed = 2.0                 # tiles each second on grass, at most the warband speed
-health = 600.0
-damage = 25.0               # the health that one swing takes from each soldier in front
+health = 900.0
+damage = 35.0               # the health that one swing takes from each soldier in front
 reach = 1.8                 # tiles from the middle of the giant, 1.2 to 5
 wind_up_seconds = 1.0       # from the start of a swing until it lands
 rest_seconds = 2.0          # after a swing, before the giant walks again
 wake_distance = 10.0        # a soldier this close wakes all giants, at least 2
+knockback = 1.5             # tiles that a swing throws a soldier who is not braced, 0 to 10
+back_damage = 2.0           # a hit from behind does this many times the damage, 1 to 10
 
 [terrain]
 # The part of the normal speed that a soldier keeps. More than 0, at most 1.
@@ -33,6 +35,8 @@ crossing_speed = 0.6
 [wall]
 spacing = 0.65              # tiles between soldiers in a wall, 0.6 (shields touching) to 2
 speed = 1.5                 # tiles each second on grass, at most the warband speed
+front_damage = 0.25         # the part of a swing that gets through the shields from the front
+depth_damage = 0.5          # each soldier more in a column cuts that to this part again
 
 [map]
 # One character for each tile: . grass, b bog, ~ deep water, = crossing.

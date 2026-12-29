@@ -6,11 +6,13 @@ use bevy::prelude::*;
 
 use crate::{
     giant::{GIANT_RADIUS, Giant},
+    knockback::Knocked,
     map::{BODY_RADIUS, TileMap},
     route::{is_shortcut, plan, travel_time},
     settings::{Settings, TerrainSettings},
+    shields::shields_of,
     soldier::Soldier,
-    wall::{InWall, Post, Wall, close_ranks, hold_places, on_place, return_to_posts, trade_places},
+    wall::{InWall, Post, Wall, close_ranks, hold_places, return_to_posts, trade_places},
 };
 
 /// A soldier this close to a corner goes on to the next point, when it can see it.
@@ -36,6 +38,14 @@ const FIRST_WALKER_SHARE: f32 = 0.5;
 const SHOVING_SHARE: f32 = 0.6;
 /// The part of an overlap that a giant gives way. The soldier, far lighter, gives the rest.
 const GIANT_GIVES: f32 = 0.1;
+
+/// What `march` moves of a soldier.
+type Marcher = (
+    &'static mut Soldier,
+    Option<&'static InWall>,
+    Has<Post>,
+    Option<&'static mut Knocked>,
+);
 
 /// Moves the soldiers in steps of one length, so that the frame rate cannot change where they end up.
 pub struct MovementPlugin;
@@ -176,7 +186,7 @@ pub fn push_off_giants(soldiers: &mut [Vec2], locked: &[bool], giants: &mut [Vec
 pub fn march(
     time: Res<Time>,
     settings: Res<Settings>,
-    mut soldiers: Query<(&mut Soldier, Option<&InWall>, Has<Post>)>,
+    mut soldiers: Query<Marcher>,
     mut giants: Query<&mut Giant>,
     walls: Query<&Wall>,
 ) {
@@ -192,7 +202,11 @@ pub fn march(
         left -= seconds;
     }
     // Judged on the whole step, because its last part can be too short to measure.
-    for ((mut soldier, member, posted), was) in soldiers.iter_mut().zip(before) {
+    for ((mut soldier, member, posted, knocked), was) in soldiers.iter_mut().zip(before) {
+        // Thrown away from the spot, which is not the same as getting nowhere.
+        if knocked.is_some() {
+            continue;
+        }
         let ground = settings.terrain.speed_at(&settings.map, soldier.position);
         let full_step = pace(&settings, member, posted) * ground * time.delta_secs();
         settle(&mut soldier, was, full_step);
@@ -220,14 +234,18 @@ fn settle(soldier: &mut Soldier, was: f32, full_step: f32) {
 
 fn march_step(
     settings: &Settings,
-    soldiers: &mut Query<(&mut Soldier, Option<&InWall>, Has<Post>)>,
+    soldiers: &mut Query<Marcher>,
     giants: &mut Query<&mut Giant>,
     walls: &Query<&Wall>,
     seconds: f32,
 ) {
-    for (mut soldier, member, posted) in soldiers.iter_mut() {
+    for (mut soldier, member, posted, knocked) in soldiers.iter_mut() {
         let speed = pace(settings, member, posted);
         let soldier = &mut *soldier;
+        if let Some(mut knocked) = knocked {
+            knocked.slide(&settings.map, &mut soldier.position, seconds);
+            continue;
+        }
         walk(
             &mut soldier.position,
             &mut soldier.route,
@@ -258,21 +276,18 @@ fn march_step(
         .collect();
     let in_wall: Vec<bool> = soldiers
         .iter()
-        .map(|(_, member, _)| member.is_some())
+        .map(|(_, member, ..)| member.is_some())
         .collect();
     push_apart(&mut positions, &walking, &in_wall, &settings.map);
-    // A soldier who stands at their place in a wall is locked in by the shields. One on their way
-    // is not: walkers who close round a giant would throw it from one to the next.
-    let locked: Vec<bool> = soldiers
+    // Shields lock those who stand in the ranks, on the spot or on the march. One on their way to
+    // join is not locked: walkers who close round a giant would throw it from one to the next.
+    let ranks = soldiers
         .iter()
         .zip(&positions)
-        .zip(&walking)
-        .map(|(((_, member, _), &position), &walking)| {
-            !walking
-                && member
-                    .and_then(|member| walls.get(member.wall).ok()?.places.get(member.place))
-                    .is_some_and(|place| on_place(position, place.position))
-        })
+        .map(|((_, in_wall, ..), &position)| (position, in_wall));
+    let locked: Vec<bool> = shields_of(ranks, walls, settings.wall.spacing)
+        .iter()
+        .map(Option::is_some)
         .collect();
     let mut big: Vec<Vec2> = giants.iter().map(|giant| giant.position).collect();
     push_off_giants(&mut positions, &locked, &mut big, &settings.map);
@@ -312,6 +327,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        knockback::KNOCK_SPEED,
         soldier::{order_move, spawn_warband},
         wall::{Front, Place, Post, Wall},
     };
@@ -727,15 +743,19 @@ mod tests {
         assert!(position.abs_diff_eq(Vec2::ZERO, 0.1), "{position}");
     }
 
-    // Shields lock a wall. A giant that is pressed into it gives all the way.
+    // Shields lock a wall, on the spot and on the march. A giant that is pressed into it gives all
+    // the way.
     #[rstest]
-    #[case::on_their_place(0.0, false, true)]
-    #[case::beside_it(0.5, false, true)]
-    #[case::away_from_it(0.7, false, false)]
-    #[case::walking_to_it(0.5, true, false)]
-    fn a_giant_cannot_push_a_soldier_who_stands_at_their_place_in_a_wall(
-        #[case] away: f32,
+    #[case::on_their_places(0.0, 0.0, false, true, true)]
+    #[case::a_little_out(0.0, 0.3, false, true, true)]
+    #[case::on_the_march(5.0, 0.0, true, true, true)]
+    #[case::out_of_step_with_the_other(0.0, 0.6, false, true, false)]
+    #[case::still_on_the_way_to_join(5.0, 0.0, true, false, false)]
+    fn a_giant_cannot_push_a_soldier_who_is_in_the_ranks_of_a_wall(
+        #[case] march: f32,
+        #[case] out: f32,
         #[case] walks: bool,
+        #[case] formed: bool,
         #[case] locked: bool,
     ) {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
@@ -743,25 +763,29 @@ mod tests {
         settings.map = open_ground();
         let mut app = app(settings);
         app.update();
-        let place = Place {
+        let places = [0, 1].map(|file| Place {
             rank: 0,
-            file: 0,
-            position: Vec2::new(0.0, -2.0),
-        };
+            file,
+            position: Vec2::new(f32::from(file) * 0.65, -2.0),
+        });
         let wall = app
             .world_mut()
             .spawn(Wall {
                 front: Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap(),
-                places: vec![place],
+                places: places.to_vec(),
             })
             .id();
-        let at = place.position + Vec2::X * away;
-        let member = InWall::new(wall, 0, true);
-        let mut soldier = Soldier::at(at);
-        if walks {
-            soldier.route.push_back(place.position);
-        }
-        let id = app.world_mut().spawn((soldier, member)).id();
+        // Both have the same way still to go, and the first is `out` of step.
+        let [id, _] = [(0, -out), (1, 0.0)].map(|(place, out)| {
+            let goal = places[place].position;
+            let mut soldier = Soldier::at(goal + Vec2::new(out, march));
+            if walks {
+                soldier.route.push_back(goal);
+            }
+            let member = InWall::new(wall, place, formed);
+            app.world_mut().spawn((soldier, member)).id()
+        });
+        let at = places[0].position + Vec2::new(-out, march);
         let from = at - Vec2::Y * 0.5;
         let giant = app.world_mut().spawn(Giant::at(from)).id();
 
@@ -771,9 +795,68 @@ mod tests {
         let giant = app.world().get::<Giant>(giant).unwrap().position;
         // The overlap is 0.3. A locked soldier gives none of it, and any other nine tenths.
         assert_eq!(giant.distance(from) > 0.2, locked, "{giant}");
-        assert_eq!(soldier == at, locked, "{soldier}");
+        if !walks {
+            assert_eq!(soldier == at, locked, "{soldier}");
+        }
         // The push is turned a little, so one pass leaves a sliver of the overlap.
         assert!(giant.distance(soldier) > BODY_RADIUS + GIANT_RADIUS - 0.03);
+    }
+
+    #[test]
+    fn a_soldier_who_is_thrown_slides_and_does_not_walk() {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.warband.soldiers = 1;
+        settings.map = open_ground();
+        let mut app = app(settings);
+        app.update();
+        let goal = Vec2::new(-3.0, 3.0);
+        let knocked = Knocked {
+            to: Vec2::new(1.0, 0.0),
+            left: 1.0 / KNOCK_SPEED,
+            drowns: false,
+        };
+        let id = app
+            .world_mut()
+            .spawn((with_route(Vec2::ZERO, &[goal]), knocked))
+            .id();
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+
+        app.update();
+
+        let soldier = app.world().get::<Soldier>(id).unwrap();
+        assert!(
+            soldier.position.abs_diff_eq(Vec2::new(0.8, 0.0), 1e-3),
+            "{}",
+            soldier.position
+        );
+        assert_eq!(soldier.route, [goal]);
+    }
+
+    // Thrown away from the last corner of the route, which counts as no progress to the spot.
+    #[test]
+    fn a_thrown_soldier_beside_the_spot_does_not_give_up_in_the_air() {
+        let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
+        settings.warband.soldiers = 1;
+        settings.map = open_ground();
+        let mut app = app(settings);
+        app.update();
+        let goal = Vec2::new(0.2, 0.0);
+        let knocked = Knocked {
+            to: Vec2::new(-1.0, 0.0),
+            left: 1.0 / KNOCK_SPEED,
+            drowns: false,
+        };
+        let id = app
+            .world_mut()
+            .spawn((with_route(Vec2::ZERO, &[goal]), knocked))
+            .id();
+
+        app.update();
+
+        let soldier = app.world().get::<Soldier>(id).unwrap();
+        assert_eq!(soldier.route, [goal]);
     }
 
     #[test]
