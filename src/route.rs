@@ -31,18 +31,7 @@ pub fn plan(
         .chain(centres)
         .chain(iter::once(to))
         .collect();
-    let route = smooth(map, terrain, &points);
-    // `smooth` stops at the first point that it cannot skip, so it can miss that the target is in reach.
-    if is_shortcut(
-        map,
-        terrain,
-        from,
-        to,
-        route_time(map, terrain, from, &route),
-    ) {
-        return Some(VecDeque::from([to]));
-    }
-    Some(route)
+    Some(smooth(map, terrain, &points))
 }
 
 /// True when the straight walk is open and takes no longer than `time`.
@@ -115,23 +104,32 @@ fn neighbours(map: &TileMap, (column, row): Cell) -> impl Iterator<Item = Cell> 
         })
 }
 
-/// Drops each point that a straight walk can skip without loss of time.
+/// The quickest way along `points`, in straight legs from one point to any later point in sight.
 fn smooth(map: &TileMap, terrain: &TerrainSettings, points: &[Vec2]) -> VecDeque<Vec2> {
-    let time = |from, to| travel_time(map, terrain, from, to);
-    let mut route = VecDeque::new();
-    let mut anchor = 0;
-    while anchor + 1 < points.len() {
-        let mut next = anchor + 1;
-        let mut along = time(points[anchor], points[next]);
-        while let Some(&further) = points.get(next + 1) {
-            along += time(points[next], further);
-            if !is_shortcut(map, terrain, points[anchor], further, along) {
-                break;
+    // For each point: the least time to it, and the point that the last leg starts at.
+    let mut best = vec![(f32::INFINITY, 0); points.len()];
+    best[0].0 = 0.0;
+    for next in 1..points.len() {
+        for last in 0..next {
+            // No ground is faster than grass. A leg that loses on grass needs no look at the ground.
+            if best[last].0 + points[last].distance(points[next]) >= best[next].0 - TIME_SLACK {
+                continue;
             }
-            next += 1;
+            // The step between two neighbours is always open, also from the water edge.
+            if last + 1 == next || map.clear_line(points[last], points[next]) {
+                let time = best[last].0 + travel_time(map, terrain, points[last], points[next]);
+                // The slack keeps the longer leg when two ways take about the same time.
+                if time < best[next].0 - TIME_SLACK {
+                    best[next] = (time, last);
+                }
+            }
         }
-        route.push_back(points[next]);
-        anchor = next;
+    }
+    let mut route = VecDeque::new();
+    let mut point = points.len() - 1;
+    while point > 0 {
+        route.push_front(points[point]);
+        point = best[point].1;
     }
     route
 }
@@ -146,15 +144,6 @@ pub fn travel_time(map: &TileMap, terrain: &TerrainSettings, from: Vec2, to: Vec
             let middle = from.lerp(to, (f32::from(step) + 0.5) / f32::from(steps));
             length / f32::from(steps) / terrain.speed_at(map, middle)
         })
-        .sum()
-}
-
-/// The time to walk all of a route, in the same measure as `travel_time`.
-fn route_time(map: &TileMap, terrain: &TerrainSettings, from: Vec2, route: &VecDeque<Vec2>) -> f32 {
-    iter::once(&from)
-        .chain(route)
-        .zip(route)
-        .map(|(start, end)| travel_time(map, terrain, *start, *end))
         .sum()
 }
 
@@ -173,6 +162,19 @@ mod tests {
 
     fn map(rows: &str) -> TileMap {
         TileMap::parse(rows).unwrap()
+    }
+
+    fn route_time(
+        map: &TileMap,
+        terrain: &TerrainSettings,
+        from: Vec2,
+        route: &VecDeque<Vec2>,
+    ) -> f32 {
+        iter::once(&from)
+            .chain(route)
+            .zip(route)
+            .map(|(start, end)| travel_time(map, terrain, *start, *end))
+            .sum()
     }
 
     /// True when every leg of the route, from the start, is a straight walk on dry ground.
@@ -274,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn takes_the_straight_line_when_the_tile_path_is_slower() {
+    fn is_never_slower_than_an_open_straight_line() {
         let map = map(".................\n\
              .................\n\
              ......bbbbb......\n\
@@ -286,7 +288,11 @@ mod tests {
              .................\n");
         let (from, to) = (Vec2::new(-2.37, 2.01), Vec2::new(-2.67, -0.55));
 
-        assert_eq!(plan(&map, &TERRAIN, from, to).unwrap(), [to]);
+        let route = plan(&map, &TERRAIN, from, to).unwrap();
+
+        let straight = travel_time(&map, &TERRAIN, from, to);
+        let time = route_time(&map, &TERRAIN, from, &route);
+        assert!(time <= straight + TIME_SLACK, "{time} is over {straight}");
     }
 
     /// Dry tiles that touch along a side, starting at `start`.
@@ -315,6 +321,46 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn no_straight_walk_beats_the_part_of_the_route_that_it_replaces(
+            rows in "([....bbbb=~]{12}\n){12}",
+            from in any::<prop::sample::Index>(),
+            to in any::<prop::sample::Index>(),
+        ) {
+            let map = map(&rows);
+            let dry: Vec<Vec2> = map
+                .tiles()
+                .map(|(centre, _)| centre)
+                .filter(|&centre| map.walkable(centre))
+                .collect();
+            prop_assume!(!dry.is_empty());
+            let (from, to) = (dry[from.index(dry.len())], dry[to.index(dry.len())]);
+            let Some(route) = plan(&map, &TERRAIN, from, to) else {
+                return Ok(());
+            };
+            let points: Vec<Vec2> = iter::once(from).chain(route).collect();
+
+            for (start, first) in points.iter().enumerate() {
+                let mut along = 0.0;
+                let mut legs = 0.0;
+                for pair in points[start..].windows(2) {
+                    along += travel_time(&map, &TERRAIN, pair[0], pair[1]);
+                    legs += 1.0;
+                    if map.clear_line(*first, pair[1]) {
+                        let direct = travel_time(&map, &TERRAIN, *first, pair[1]);
+                        prop_assert!(
+                            direct >= along - legs * TIME_SLACK - 1e-3,
+                            "{} to {} takes {}, not {}",
+                            first,
+                            pair[1],
+                            direct,
+                            along
+                        );
+                    }
+                }
+            }
+        }
+
         #[test]
         fn a_route_exists_exactly_when_the_ground_joins_and_stays_dry(
             rows in "([.....bb=~~~]{7}\n){7}",
