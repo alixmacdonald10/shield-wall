@@ -221,6 +221,11 @@ impl InWall {
     }
 }
 
+/// The spot of a loose soldier who was sent behind walls on the move. Until the walls have arrived,
+/// the soldier walks at their pace. The walls can still push them on, so they then walk back.
+#[derive(Component)]
+pub struct Post(pub Vec2);
+
 /// Forms a wall on the line from `from` to `to`. A line with no dry ground changes nothing.
 /// A soldier who gets no place stops and leaves their wall.
 pub fn order_wall<'a>(
@@ -407,12 +412,9 @@ fn send_loose(
     }
 }
 
-/// The spot of a loose soldier who was sent behind walls on the move. Until the walls have arrived,
-/// the soldier walks at their pace. The walls can still push them on, so they then walk back.
-#[derive(Component)]
-pub struct Post(pub Vec2);
-
 /// Once no soldier of a wall is walking, sends the loose soldiers back to their posts.
+// shortcut: one try, so a wall that stops for a moment and walks on can leave a soldier in front of
+// it, in a few moves in a hundred. Trying until they arrive left some still walking 90 s later.
 pub fn return_to_posts(
     mut commands: Commands,
     settings: Res<Settings>,
