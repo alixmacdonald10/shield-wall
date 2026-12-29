@@ -529,23 +529,25 @@ mod tests {
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 100,
             )));
-        let places = [0, 1].map(|rank| Place {
+        let places = [(0, 0), (0, 1), (1, 0)].map(|(rank, file)| Place {
             rank,
-            file: 0,
-            position: Vec2::new(0.0, rank.into()),
+            file,
+            position: Vec2::new(file.into(), rank.into()),
         });
         let wall = app
             .world_mut()
             .spawn(Wall {
-                front: Front::new(Vec2::ZERO, Vec2::X, 1, 1.0).unwrap(),
+                front: Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap(),
                 places: places.to_vec(),
             })
             .id();
-        let member = InWall::new(wall, 1, true);
+        app.world_mut()
+            .spawn((Soldier::at(Vec2::X), InWall::new(wall, 1, true)));
+        let member = InWall::new(wall, 2, true);
         // Behind an empty front place, and pushed to the side of its own.
         let id = app
             .world_mut()
-            .spawn((Soldier::at(Vec2::new(0.5, 1.0)), member))
+            .spawn((Soldier::at(Vec2::new(-0.5, 1.0)), member))
             .id();
 
         for _ in 0..40 {

@@ -10,6 +10,8 @@ use crate::{
     spots::{assign, spots},
 };
 
+/// The fewest soldiers that make a wall.
+pub const MIN_WALL: usize = 2;
 /// A soldier this close to their place stays there. Further away, they walk back.
 /// A tighter value jams more, because standing soldiers must give way to one who passes.
 const HOLD_SLACK: f32 = 0.2;
@@ -176,6 +178,10 @@ impl StandingWalls<'_, '_> {
                 .filter(|(soldier, member)| member.wall == id && !leaving.contains(soldier))
                 .map(|(_, member)| member.place)
                 .collect();
+            // Too few to stay a wall, so whoever is left holds no more ground than a loose soldier.
+            if taken.len() < MIN_WALL {
+                continue;
+            }
             let deepest = taken.iter().map(|&place| wall.places[place].rank).max();
             fill_gaps(&wall.places, wall.front.files, &mut taken);
             // Each column that keeps a soldier, back to the rearmost rank that a soldier stands in now.
@@ -243,7 +249,7 @@ pub fn order_wall<'a>(
     let ordered: Vec<Entity> = soldiers.iter().map(|&(id, ..)| id).collect();
     let held = standing.held_without(&ordered);
     let places = front.places(&settings.map, soldiers.len(), &held);
-    if places.is_empty() {
+    if places.len() < MIN_WALL {
         return;
     }
     let positions: Vec<Vec2> = soldiers
@@ -434,25 +440,31 @@ pub fn return_to_posts(
     }
 }
 
-/// Soldiers from behind take the empty places. A wall with no soldiers is removed.
+/// Soldiers from behind take the empty places. A wall with fewer than `MIN_WALL` soldiers is removed,
+/// and whoever is left in it is a loose soldier again.
 pub fn close_ranks(
     mut commands: Commands,
     walls: Query<(Entity, &Wall)>,
-    mut members: Query<(&mut InWall, &mut Soldier)>,
+    mut members: Query<(Entity, &mut InWall, &mut Soldier)>,
 ) {
     for (id, wall) in &walls {
         let mut taken: Vec<usize> = members
             .iter()
-            .filter(|(member, _)| member.wall == id)
-            .map(|(member, _)| member.place)
+            .filter(|(_, member, _)| member.wall == id)
+            .map(|(_, member, _)| member.place)
             .collect();
-        if taken.is_empty() {
+        if taken.len() < MIN_WALL {
+            for (soldier, ..) in members.iter().filter(|(_, member, _)| member.wall == id) {
+                commands.entity(soldier).remove::<InWall>();
+            }
             commands.entity(id).despawn();
             continue;
         }
         fill_gaps(&wall.places, wall.front.files, &mut taken);
-        let in_this_wall = members.iter_mut().filter(|(member, _)| member.wall == id);
-        for ((mut member, mut soldier), place) in in_this_wall.zip(taken) {
+        let in_this_wall = members
+            .iter_mut()
+            .filter(|(_, member, _)| member.wall == id);
+        for ((_, mut member, mut soldier), place) in in_this_wall.zip(taken) {
             if member.place != place {
                 member.place = place;
                 member.still_for = 0.0;
@@ -913,7 +925,7 @@ mod tests {
     #[test]
     fn a_new_line_keeps_a_formed_soldier_slow_and_a_loose_one_fast() {
         let mut app = app(open_ground());
-        let [formed] = spawn_soldiers(&mut app, [Vec2::new(-1.0, 3.0)]);
+        let [formed, _] = spawn_soldiers(&mut app, [Vec2::new(-1.0, 3.0), Vec2::new(0.0, 3.0)]);
         draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
         app.world_mut().get_mut::<InWall>(formed).unwrap().formed = true;
         let [loose] = spawn_soldiers(&mut app, [Vec2::new(1.0, 3.0)]);
@@ -960,6 +972,21 @@ mod tests {
         assert_eq!(soldier(&app, cut_off).route.len(), 0);
     }
 
+    /// A wall of two files and two ranks: the front places at y 0, the rear ones at y 1.
+    fn two_by_two(app: &mut App) -> Entity {
+        let places = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(rank, file)| Place {
+            rank,
+            file,
+            position: Vec2::new(file.into(), rank.into()),
+        });
+        app.world_mut()
+            .spawn(Wall {
+                front: Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap(),
+                places: places.to_vec(),
+            })
+            .id()
+    }
+
     /// A wall with a front and a rear place, one behind the other.
     fn two_deep(app: &mut App) -> Entity {
         let front = Front::new(Vec2::ZERO, Vec2::X, 1, 1.0).unwrap();
@@ -984,8 +1011,9 @@ mod tests {
     #[test]
     fn the_rear_soldier_takes_an_empty_front_place_and_gets_no_old_route() {
         let mut app = app(open_ground());
-        let wall = two_deep(&mut app);
-        let rear = join(&mut app, Vec2::new(0.0, 1.0), wall, 1);
+        let wall = two_by_two(&mut app);
+        join(&mut app, Vec2::X, wall, 1);
+        let rear = join(&mut app, Vec2::Y, wall, 2);
         app.world_mut()
             .get_mut::<Soldier>(rear)
             .unwrap()
@@ -1001,17 +1029,17 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_goes_when_its_last_soldier_leaves() {
+    fn a_wall_that_goes_leaves_the_other_walls_standing() {
         let mut app = app(open_ground());
         let wall = two_deep(&mut app);
         let other = two_deep(&mut app);
-        let id = join(&mut app, Vec2::ZERO, wall, 0);
-        join(&mut app, Vec2::ZERO, other, 0);
-        app.world_mut().entity_mut(id).despawn();
+        let ids = [wall, wall, other, other].map(|wall| join(&mut app, Vec2::ZERO, wall, 0));
+        app.world_mut().entity_mut(ids[0]).despawn();
 
         app.world_mut().run_system_once(close_ranks).unwrap();
 
         assert!(app.world().get::<Wall>(wall).is_none());
+        assert!(in_wall(&app, ids[1]).is_none());
         assert!(app.world().get::<Wall>(other).is_some());
     }
 
@@ -1377,13 +1405,13 @@ mod tests {
     #[test]
     fn a_wall_with_no_soldiers_does_not_pull_the_others_off_the_target() {
         let mut app = app(open_ground());
-        let [id] = spawn_soldiers(&mut app, [Vec2::new(0.0, 3.0)]);
+        let ids = spawn_soldiers(&mut app, [Vec2::new(0.0, 3.0), Vec2::new(1.0, 3.0)]);
         draw(&mut app, Vec2::new(-1.0, 2.0), Vec2::new(1.0, 2.0));
         two_deep(&mut app);
 
-        send(&mut app, &[id], Vec2::new(2.0, 0.0));
+        send(&mut app, &ids, Vec2::new(2.0, 0.0));
 
-        assert_near(front_middle(&app, id), Vec2::new(2.0, 0.0));
+        assert_near(front_middle(&app, ids[0]), Vec2::new(2.0, 0.0));
     }
 
     // The soldiers are numbered from the front left corner of a wall of 13 files, along each rank.
@@ -1546,6 +1574,59 @@ mod tests {
     }
 
     #[rstest]
+    #[case::three_are_a_wall(3, 3, 1)]
+    #[case::two_are_a_wall(2, 2, 1)]
+    #[case::one_alone_is_not(1, 0, 0)]
+    #[case::no_one(0, 0, 0)]
+    fn a_wall_needs_two_soldiers_to_stand(
+        #[case] stay: usize,
+        #[case] in_a_wall: usize,
+        #[case] walls_left: usize,
+    ) {
+        let mut app = app(open_ground());
+        let ids = spawn_soldiers(&mut app, [-1.0, 0.0, 1.0].map(|x| Vec2::new(x, 3.0)));
+        draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
+        for &id in &ids[stay..] {
+            app.world_mut().entity_mut(id).remove::<InWall>();
+        }
+
+        app.world_mut().run_system_once(close_ranks).unwrap();
+
+        assert_eq!(members(&mut app), in_a_wall);
+        assert_eq!(walls(&mut app), walls_left);
+    }
+
+    // One dry tile in the sea has room for one soldier.
+    #[rstest]
+    #[case::one_soldier("...\n...\n...\n", 1)]
+    #[case::room_for_one("~~~\n~.~\n~~~\n", 3)]
+    fn no_wall_forms_for_fewer_than_two_soldiers(#[case] rows: &str, #[case] count: usize) {
+        let mut app = app(TileMap::parse(rows).unwrap());
+        let ids: Vec<Entity> = (0..count)
+            .map(|_| spawn_soldiers(&mut app, [Vec2::ZERO])[0])
+            .collect();
+
+        draw(&mut app, Vec2::ZERO, Vec2::X);
+
+        assert_eq!(members(&mut app), 0);
+        assert_eq!(walls(&mut app), 0);
+        for id in ids {
+            assert_eq!(soldier(&app, id).route.len(), 0);
+        }
+    }
+
+    // The one left over is in no wall any more, and a new wall treats them like any loose soldier.
+    #[test]
+    fn no_ground_is_held_for_a_wall_that_is_down_to_one_soldier() {
+        let mut app = app(open_ground());
+        let ids = spawn_soldiers(&mut app, [-1.0, 0.0].map(|x| Vec2::new(x, 3.0)));
+        draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(0.0, 0.0));
+        assert_eq!(held_without(&mut app, vec![]).len(), 2);
+
+        assert_eq!(held_without(&mut app, vec![ids[0]]), []);
+    }
+
+    #[rstest]
     #[case::a_wall_soldier_still_walks(true, Vec2::ZERO, false, true)]
     #[case::the_walls_have_arrived(false, Vec2::ZERO, true, false)]
     #[case::already_at_the_post(false, Vec2::new(3.0, 3.0), false, false)]
@@ -1578,7 +1659,7 @@ mod tests {
     #[case::a_move_order(false)]
     fn a_new_order_takes_the_post_away(#[case] draws: bool) {
         let mut app = app(open_ground());
-        let [id] = spawn_soldiers(&mut app, [Vec2::ZERO]);
+        let [id, _] = spawn_soldiers(&mut app, [Vec2::ZERO, Vec2::X]);
         app.world_mut()
             .entity_mut(id)
             .insert(Post(Vec2::new(3.0, 3.0)));
@@ -1800,7 +1881,7 @@ mod tests {
     #[test]
     fn a_wall_drawn_again_stands_on_the_same_line() {
         let mut app = app(open_ground());
-        let [id] = spawn_soldiers(&mut app, [Vec2::new(-1.0, 3.0)]);
+        let [id, _] = spawn_soldiers(&mut app, [Vec2::new(-1.0, 3.0), Vec2::new(1.0, 3.0)]);
         draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
 
         draw(&mut app, Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0));
@@ -1815,16 +1896,20 @@ mod tests {
     }
 
     #[rstest]
-    #[case::a_front_soldier_needs_no_ground_behind(Vec2::ZERO, 0, &[Vec2::ZERO])]
-    #[case::a_rear_soldier_steps_up_through_it(Vec2::Y, 1, &[Vec2::ZERO, Vec2::Y])]
+    #[case::front_soldiers_need_no_ground_behind([(Vec2::ZERO, 0), (Vec2::X, 1)], &[Vec2::ZERO, Vec2::X])]
+    #[case::a_rear_soldier_steps_up_through_it(
+        [(Vec2::ZERO, 0), (Vec2::ONE, 3)],
+        &[Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
+    )]
     fn the_ground_is_held_as_far_back_as_the_soldiers_stand(
-        #[case] position: Vec2,
-        #[case] place: usize,
+        #[case] soldiers: [(Vec2, usize); 2],
         #[case] held: &[Vec2],
     ) {
         let mut app = app(open_ground());
-        let wall = two_deep(&mut app);
-        join(&mut app, position, wall, place);
+        let wall = two_by_two(&mut app);
+        for (position, place) in soldiers {
+            join(&mut app, position, wall, place);
+        }
 
         assert_eq!(held_without(&mut app, vec![]), held);
     }
@@ -1851,26 +1936,24 @@ mod tests {
     #[test]
     fn the_ground_of_a_wall_is_held_as_it_will_be_after_it_closes_ranks() {
         let mut app = app(open_ground());
-        // Two places in front, and one behind the second of them.
-        let places =
-            [(0, 0, 0.0, 0.0), (0, 1, 1.0, 0.0), (1, 1, 1.0, 1.0)].map(|(rank, file, x, y)| {
-                Place {
-                    rank,
-                    file,
-                    position: Vec2::new(x, y),
-                }
-            });
+        // Three places in front, and one behind the third of them.
+        let places = [(0, 0), (0, 1), (0, 2), (1, 2)].map(|(rank, file)| Place {
+            rank,
+            file,
+            position: Vec2::new(file.into(), rank.into()),
+        });
         let wall = app
             .world_mut()
             .spawn(Wall {
-                front: Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap(),
+                front: Front::new(Vec2::ZERO, Vec2::X * 2.0, 3, 1.0).unwrap(),
                 places: places.to_vec(),
             })
             .id();
-        join(&mut app, Vec2::ONE, wall, 2);
+        join(&mut app, Vec2::X, wall, 1);
+        join(&mut app, Vec2::new(2.0, 1.0), wall, 3);
 
-        // The rear soldier steps across to the first place, so only that column is held.
-        assert_eq!(held_without(&mut app, vec![]), [Vec2::ZERO]);
+        // The rear soldier steps across to the first place, so the third column is not held.
+        assert_eq!(held_without(&mut app, vec![]), [Vec2::ZERO, Vec2::X]);
     }
 
     // Some places of the second wall can only be reached through the first one.

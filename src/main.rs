@@ -64,6 +64,7 @@ fn main() -> AppExit {
                 control::track_drag,
                 control::track_right_drag,
                 control::select,
+                control::cancel,
                 control::order,
                 soldier_view::dress_soldiers,
                 soldier_view::place_soldiers,

@@ -6,7 +6,7 @@ use crate::{
     control::RightDrag,
     settings::Settings,
     soldier::Selected,
-    wall::{Front, InWall, Wall},
+    wall::{Front, InWall, MIN_WALL, Wall},
 };
 
 /// The length of the facing arrow and of its head, in tiles. It reaches past the boxes that hide it.
@@ -24,9 +24,11 @@ pub fn show_walls(
     mut gizmos: Gizmos,
 ) {
     let spacing = settings.wall.spacing;
+    let count = selected.iter().count();
     let drawn = drag
         .line()
-        .and_then(|(from, to)| Front::new(from, to, selected.iter().count(), spacing));
+        .filter(|_| count >= MIN_WALL)
+        .and_then(|(from, to)| Front::new(from, to, count, spacing));
     let standing = walls
         .iter()
         .filter(|(id, _)| selected.iter().flatten().any(|member| member.wall == *id))

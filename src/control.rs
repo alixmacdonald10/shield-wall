@@ -1,4 +1,4 @@
-//! The mouse: left selects, right moves or draws a shield wall.
+//! The mouse and the cancel key: left selects, right moves or draws a shield wall, X breaks it up.
 
 use bevy::{
     prelude::*,
@@ -10,7 +10,7 @@ use crate::{
     map::TileMap,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, SOLDIER_WIDTH, Selected, Soldier, body_centre},
-    wall::{InWall, StandingWalls, order_to_point, order_wall},
+    wall::{InWall, MIN_WALL, Post, StandingWalls, order_to_point, order_wall},
 };
 
 /// A press that moves less than this, in window pixels, is a click and not a drag.
@@ -158,7 +158,7 @@ fn under_pointer(
 }
 
 /// When the right button lifts, forms the selected soldiers into a wall on the drawn line. Without
-/// a line, sends them to the ground under the pointer.
+/// a line, or with too few of them for a wall, sends them to the ground under the pointer.
 #[allow(clippy::too_many_arguments)] // A Bevy system takes one parameter for each thing it reads.
 pub fn order(
     mut commands: Commands,
@@ -174,7 +174,9 @@ pub fn order(
         return;
     }
     drag.press = None;
-    if let Some((from, to)) = drag.line.take() {
+    if let Some((from, to)) = drag.line.take()
+        && selected.iter().count() >= MIN_WALL
+    {
         let soldiers = selected
             .iter_mut()
             .map(|(id, soldier, member)| (id, soldier.into_inner(), member));
@@ -194,6 +196,23 @@ pub fn order(
     order_to_point(&mut commands, &settings, &standing, soldiers, target);
 }
 
+/// X takes the selected soldiers out of their walls, and those on the way behind a wall stop too.
+/// They stand where they are.
+#[allow(clippy::type_complexity)] // The filter says which soldiers have a wall to cancel.
+pub fn cancel(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut selected: Query<(Entity, &mut Soldier), (With<Selected>, Or<(With<InWall>, With<Post>)>)>,
+) {
+    if !keys.just_pressed(KeyCode::KeyX) {
+        return;
+    }
+    for (id, mut soldier) in &mut selected {
+        soldier.route.clear();
+        commands.entity(id).remove::<(InWall, Post)>();
+    }
+}
+
 /// Where the pointer meets the ground, as (world X, world Z).
 fn ground_under(camera: &Camera, view: &GlobalTransform, cursor: Vec2) -> Option<Vec2> {
     let ray = camera.viewport_to_world(view, cursor).ok()?;
@@ -207,7 +226,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::{camera::CameraRig, wall::Wall};
+    use crate::{
+        camera::CameraRig,
+        wall::{Post, Wall},
+    };
 
     const LEFT: Vec2 = Vec2::new(-3.0, 0.0);
     const MIDDLE: Vec2 = Vec2::new(0.0, 0.0);
@@ -255,12 +277,13 @@ mod tests {
         settings.map = TileMap::parse(&"..........\n".repeat(10)).unwrap();
         let mut app = App::new();
         app.insert_resource(settings)
+            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<Drag>()
             .init_resource::<RightDrag>()
             .add_systems(
                 Update,
-                (track_drag, track_right_drag, select, order).chain(),
+                (track_drag, track_right_drag, select, cancel, order).chain(),
             );
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.world_mut().spawn(test_camera());
@@ -473,6 +496,98 @@ mod tests {
             "{start} {end}"
         );
         assert!(facing.abs_diff_eq(Vec2::NEG_Y, 1e-3), "{facing}");
+    }
+
+    /// One frame in which the key goes down.
+    fn press(app: &mut App, key: KeyCode) {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+    }
+
+    /// Three soldiers in a wall, all of them on the way to it.
+    fn walled() -> (App, [Entity; 3]) {
+        let (mut app, soldiers) = app();
+        select_all(&mut app);
+        right_drag(
+            &mut app,
+            on_screen(Vec2::new(-1.0, -2.0), 0.0),
+            on_screen(Vec2::new(3.0, -2.0), 0.0),
+        );
+        (app, soldiers)
+    }
+
+    #[rstest]
+    #[case::x_breaks_up_the_wall(KeyCode::KeyX, [false; 3])]
+    #[case::another_key_does_not(KeyCode::KeyC, [true; 3])]
+    fn the_x_key_takes_the_selected_soldiers_out_of_their_wall_and_stops_them(
+        #[case] key: KeyCode,
+        #[case] still: [bool; 3],
+    ) {
+        let (mut app, soldiers) = walled();
+
+        press(&mut app, key);
+
+        assert_eq!(in_wall(&app, soldiers), still);
+        assert_eq!(moving(&app, soldiers), still);
+    }
+
+    #[test]
+    fn x_leaves_the_soldiers_who_are_not_selected_in_the_wall() {
+        let (mut app, soldiers) = walled();
+        drag(&mut app, body(LEFT), body(LEFT));
+
+        press(&mut app, KeyCode::KeyX);
+
+        assert_eq!(in_wall(&app, soldiers), [false, true, true]);
+        assert_eq!(moving(&app, soldiers), [false, true, true]);
+    }
+
+    #[rstest]
+    #[case::sent_along_behind_a_wall(true, false)]
+    #[case::on_a_move_of_their_own(false, true)]
+    fn x_stops_a_loose_soldier_only_when_they_follow_a_wall(
+        #[case] follows: bool,
+        #[case] keeps_moving: bool,
+    ) {
+        let (mut app, soldiers) = app();
+        drag(&mut app, body(LEFT), body(LEFT));
+        let target = on_screen(Vec2::new(1.0, 3.0), 0.0);
+        frame(&mut app, target, MouseButton::Right, true);
+        frame(&mut app, target, MouseButton::Right, false);
+        if follows {
+            app.world_mut()
+                .entity_mut(soldiers[0])
+                .insert(Post(Vec2::ONE));
+        }
+
+        press(&mut app, KeyCode::KeyX);
+
+        assert_eq!(moving(&app, soldiers), [keeps_moving, false, false]);
+        assert!(app.world().get::<Post>(soldiers[0]).is_none());
+    }
+
+    #[test]
+    fn a_right_drag_with_one_soldier_selected_moves_them_to_where_it_ends() {
+        let (mut app, soldiers) = app();
+        drag(&mut app, body(LEFT), body(LEFT));
+        let to = Vec2::new(3.0, -2.0);
+
+        right_drag(
+            &mut app,
+            on_screen(Vec2::new(-1.0, -2.0), 0.0),
+            on_screen(to, 0.0),
+        );
+
+        assert_eq!(front(&mut app), None);
+        assert_eq!(in_wall(&app, soldiers), [false; 3]);
+        assert_eq!(moving(&app, soldiers), [true, false, false]);
+        let route = &app.world().get::<Soldier>(soldiers[0]).unwrap().route;
+        assert!(route.back().unwrap().abs_diff_eq(to, 1e-3), "{route:?}");
     }
 
     #[test]
