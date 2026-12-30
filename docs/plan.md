@@ -15,7 +15,7 @@ The demo works if:
 - Real time. The player cannot pause to plan. Control is close and direct, like Commandos 3.
 - All models are boxes in 3D, made with Bevy shapes. The camera looks down at an angle.
 - Units move freely. The tiles set the terrain and the routes.
-- Units are solid. They cannot walk through each other.
+- Units are solid. They cannot walk through each other. Two soldiers of a wall who change places are the one exception.
 - Units find a path around the river through the crossing.
 - The battle ends when one side is dead.
 
@@ -24,8 +24,8 @@ The demo works if:
 | Tile       | Effect                                      |
 | ---------- | ------------------------------------------- |
 | Grass      | None.                                       |
-| Bog        | Slows units and drains stamina.             |
-| Crossing   | Shallow ford. Slows units and drains stamina. |
+| Bog        | Slows units. Tires soldiers who walk in it. |
+| Crossing   | Shallow ford. Slows units. Tires soldiers who walk in it. |
 | Deep water | Units cannot walk in. A soldier knocked in dies. |
 
 ## Soldiers
@@ -42,7 +42,7 @@ The demo works if:
 - Select soldiers and right-drag a line. An arrow shows which way the wall faces.
 - A wall needs at least two soldiers. A right-drag with one selected moves them instead. A wall that is down to one soldier breaks up.
 - X takes the selected soldiers out of their wall and stops them where they are, on the move too. Select all of a wall to cancel it.
-- The wall leaves a gap where a soldier stands who has left it, and no one closes up through them. It closes up when they walk off. A soldier who stops on another's place, while the wall is still forming, can still be pushed aside.
+- The wall leaves a gap where a soldier stands who has left it, and no one closes up through them. It closes up when they walk off. A soldier who stops on another's place, while the wall is still forming or two change places, can still be pushed aside.
 - The drag direction sets the facing. A line drawn from left to right faces up the screen.
 - A soldier who has reached their wall walks slowly. A soldier who is still on the way to join runs.
 - The number of soldiers and the length of the line set the depth.
@@ -78,13 +78,19 @@ The demo works if:
 
 ## Stamina and rotation
 
-- Fighting, bog and the crossing drain stamina.
-- Rest restores stamina. A soldier rests in a rear row, or out of the fight.
-- In a wall, a tired soldier swaps places with a rested soldier from behind. This is automatic.
-- If no rested soldier is available, the tired soldier is exhausted and defends much worse.
-- A tired soldier outside a wall is also exhausted until they rest.
+- Each hit uses stamina. So does walking in bog or the crossing.
+- A soldier gets stamina back with no giant in reach, out of the bog and the crossing. Standing in them uses none and gives none back.
+- A tired soldier is exhausted and takes much more damage until much of the stamina is back.
+- Wounds do not heal.
+- While a wall is in the fight, a tired or badly hurt soldier changes places with the fit one directly behind. This is automatic. Each change takes them one rank back, so they end at the rear.
+- A wall is in the fight while a giant in front of it can reach one of its soldiers.
+- No soldier goes back to where a giant at the side or the rear of the wall can reach them.
+- The two who change places keep their shields, and pass each other. Only soldiers who stand still start a change.
+- A wall that attacks does not move until those who change places are through.
+- With no fit soldier behind, as in a wall of one rank, a soldier stays where they are.
 - Exhaustion does not change move speed or attack speed.
-- Giants use the same rules with very high stamina, so they do not tire in practice.
+- Giants do not tire.
+- A bar under the health bar shows stamina that is not full. It is orange when the soldier is tired.
 
 ## Controls
 
@@ -114,6 +120,10 @@ One settings file holds all the numbers, such as unit counts, health, damage and
 - Other formation moves, such as a gap to let an enemy through, or a split wall
 - Different soldier types
 - Large battles as a goal
+
+## Later
+
+- TODO: a command in the UI to rotate the ranks by hand.
 
 ## Stages
 
@@ -148,7 +158,7 @@ Protection is a large defence buff, which is the whole point of a shield wall, a
 
 ### Stage 6
 
-Outcome: the player manages tired soldiers.
+Outcome: the wall manages its tired and hurt soldiers.
 Details: stamina, rotation in the wall and exhaustion.
 
 ## Review

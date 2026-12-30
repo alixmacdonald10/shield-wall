@@ -13,6 +13,7 @@ use crate::{
     shields::{Shields, shields_of},
     soldier::Soldier,
     spots::nearest_standable,
+    stamina::Stamina,
     wall::{InWall, Wall},
 };
 
@@ -70,6 +71,7 @@ type Target = (
     &'static mut Health,
     Option<&'static InWall>,
     Has<Knocked>,
+    &'static Stamina,
 );
 
 /// What a giant does now.
@@ -154,7 +156,7 @@ pub fn wake_giants(
 }
 
 /// Hurts each soldier in the fan of a swing from `from`, towards `facing`. Shields take most of it
-/// from the front, and a soldier who is not braced is thrown back.
+/// from the front, a tired soldier takes more, and one who is not braced is thrown back.
 fn land_swing(
     commands: &mut Commands,
     settings: &Settings,
@@ -166,16 +168,21 @@ fn land_swing(
     let numbers = &settings.giants;
     let ranks = soldiers
         .iter()
-        .map(|(_, soldier, _, in_wall, in_air)| (soldier.position, in_wall, in_air));
+        .map(|(_, soldier, _, in_wall, in_air, _)| (soldier.position, in_wall, in_air));
     let covers = shields_of(ranks, walls, settings.wall.spacing);
-    for ((id, soldier, mut health, ..), cover) in soldiers.iter_mut().zip(covers) {
+    for ((id, soldier, mut health, _, _, stamina), cover) in soldiers.iter_mut().zip(covers) {
         if !in_swing(from, facing, soldier.position, numbers.reach) {
             continue;
         }
         let through = cover
             .filter(|cover| cover.face(soldier.position, from))
             .map_or(1.0, |cover| settings.wall.let_through(cover.depth));
-        health.left -= numbers.damage * through;
+        let exhaustion = if stamina.tired {
+            settings.stamina.exhausted_damage
+        } else {
+            1.0
+        };
+        health.left -= numbers.damage * through * exhaustion;
         let braced = cover.is_some_and(Shields::braced);
         if health.left > 0.0 && !braced && numbers.knockback > 0.0 {
             let away = (soldier.position - from).try_normalize().unwrap_or(facing);
@@ -306,7 +313,10 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::wall::{Front, Place};
+    use crate::{
+        stamina::Stamina,
+        wall::{Front, Place},
+    };
 
     /// 20 by 20 tiles of grass, from -10 to 10.
     fn settings(rows: &str) -> Settings {
@@ -319,6 +329,7 @@ mod tests {
         settings.giants.knockback = 1.5;
         settings.wall.front_damage = 0.5;
         settings.wall.depth_damage = 0.5;
+        settings.stamina.exhausted_damage = 2.0;
         settings.map = TileMap::parse(rows).unwrap();
         settings
     }
@@ -631,6 +642,28 @@ mod tests {
                 app.world_mut().entity_mut(id).insert(knocked);
             }
         }
+
+        swing(&mut app);
+
+        assert!(
+            (health(&app, wall[0]) - left).abs() < 1e-4,
+            "{}",
+            health(&app, wall[0])
+        );
+    }
+
+    // As above, and the soldier who is hit is tired.
+    #[rstest]
+    #[case::in_two_ranks(&[(0, 0), (1, 0)], true, 80.0)]
+    #[case::with_the_shields_the_wrong_way(&[(0, 0), (1, 0)], false, 20.0)]
+    fn a_tired_soldier_takes_more_of_a_swing(
+        #[case] places: &[(u16, u16)],
+        #[case] facing_the_giant: bool,
+        #[case] left: f32,
+    ) {
+        let mut app = app(&open_ground());
+        let wall = wall_before_a_giant(&mut app, places, facing_the_giant, true);
+        app.world_mut().get_mut::<Stamina>(wall[0]).unwrap().tired = true;
 
         swing(&mut app);
 

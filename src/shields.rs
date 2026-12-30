@@ -16,6 +16,8 @@ pub struct Member {
     pub place: Place,
     /// The way the wall faces.
     pub facing: Vec2,
+    /// True while they change places with a comrade.
+    pub changing: bool,
 }
 
 /// The shields of a soldier who stands in the ranks of their wall, on the spot or on the march.
@@ -66,6 +68,7 @@ fn member(in_wall: Option<&InWall>, walls: &Query<&Wall>) -> Option<Member> {
         wall: in_wall.wall,
         place: *wall.places.get(in_wall.place)?,
         facing: wall.front.facing(),
+        changing: in_wall.changing > 0.0,
     })
 }
 
@@ -85,7 +88,11 @@ fn shields(soldiers: &[(Vec2, Option<Member>)], spacing: f32) -> Vec<Option<Shie
                     continue;
                 };
                 let apart = comrade.place.position - member.place.position;
-                if other == index || (at - position).distance(apart) > SLACK {
+                // Two who change places are out of step by up to two places, and keep their
+                // shields.
+                let passing = member.changing || comrade.changing;
+                let slack = SLACK + if passing { 2.0 * spacing } else { 0.0 };
+                if other == index || (at - position).distance(apart) > slack {
                     continue;
                 }
                 // The next place along, across or at a slant.
@@ -125,6 +132,7 @@ mod tests {
                 position,
             },
             facing: Vec2::NEG_Y,
+            changing: false,
         };
         (position, Some(member))
     }
@@ -197,6 +205,55 @@ mod tests {
         }
 
         assert_eq!(depths(&soldiers), [None, None, None]);
+    }
+
+    /// Marks a soldier as one who changes places, and moves them to `at`.
+    fn changing(soldier: &mut (Vec2, Option<Member>), at: Vec2) {
+        soldier.0 = at;
+        soldier.1.as_mut().unwrap().changing = true;
+    }
+
+    // The front two of a column pass each other. Each starts on the new place of the other one.
+    #[rstest]
+    #[case::at_the_start(0.0)]
+    #[case::half_way(0.5)]
+    fn soldiers_who_change_places_keep_their_shields(#[case] gone: f32) {
+        let mut soldiers = [
+            placed(1, 0, 0),
+            placed(1, 1, 0),
+            placed(1, 2, 0),
+            placed(1, 0, 1),
+        ];
+        let (first, second) = (soldiers[0].0, soldiers[1].0);
+        changing(&mut soldiers[0], second.lerp(first, gone));
+        changing(&mut soldiers[1], first.lerp(second, gone));
+
+        assert_eq!(depths(&soldiers), [Some(3), Some(3), Some(3), Some(1)]);
+    }
+
+    #[test]
+    fn a_deep_column_keeps_its_count_while_two_of_it_change_places() {
+        let mut soldiers = [0, 1, 2, 3, 4, 5].map(|rank| placed(1, rank, 0));
+        let (first, second) = (soldiers[0].0, soldiers[1].0);
+        changing(&mut soldiers[0], first);
+        changing(&mut soldiers[1], second);
+        // Their places are each other's, at the start of the change.
+        let places = [soldiers[0].1, soldiers[1].1].map(|member| member.unwrap().place);
+        soldiers[0].1.as_mut().unwrap().place = places[1];
+        soldiers[1].1.as_mut().unwrap().place = places[0];
+
+        assert_eq!(depths(&soldiers), [Some(6); 6]);
+    }
+
+    #[test]
+    fn changing_places_does_not_join_a_soldier_to_one_who_is_far_off() {
+        let mut soldiers = [placed(1, 0, 0), placed(1, 1, 0)];
+        changing(
+            &mut soldiers[0],
+            Vec2::new(0.0, -2.0 * SPACING - SLACK - 0.01),
+        );
+
+        assert_eq!(depths(&soldiers), [None, None]);
     }
 
     #[test]

@@ -38,6 +38,16 @@ speed = 1.5                 # tiles each second on grass, at most the warband sp
 # The two damage numbers are parts: more than 0, at most 1.
 front_damage = 0.25         # the part of a swing that gets through the shields from the front
 depth_damage = 0.5          # each soldier more in a column cuts that to this part again
+hurt_below = 0.4            # with less than this part of their health, a soldier goes to the back
+
+[stamina]
+# Each soldier starts with all of it. Costs and rest are parts of the whole, 0 to 1.
+hit_cost = 0.05             # what one hit uses
+wade_cost = 0.05            # what each second of walking in bog or the crossing uses
+rest = 0.05                 # what each second out of the fight gives back
+tired_below = 0.3           # with less than this left, a soldier is tired
+fit_above = 0.7             # a tired soldier is fit again with this much, more than tired_below
+exhausted_damage = 2.0      # a tired soldier takes this many times the damage, 1 to 10
 
 [map]
 # One character for each tile: . grass, b bog, ~ deep water, = crossing.

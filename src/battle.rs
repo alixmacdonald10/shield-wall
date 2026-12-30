@@ -8,9 +8,11 @@ use crate::{
     knockback::land,
     map::BODY_RADIUS,
     movement::march,
+    rotation::{end_changes, relieve},
     settings::Settings,
     soldier::Soldier,
-    wall::close_ranks,
+    stamina::{Stamina, tire},
+    wall::{close_ranks, trade_places},
 };
 
 /// A soldier this close to the middle of a giant can hit it.
@@ -41,7 +43,7 @@ pub enum Outcome {
 }
 
 /// Runs the battle: the attack orders and the giants before each step of movement, then the hits of
-/// the soldiers, the deaths and the end of each slide after it.
+/// the soldiers, their stamina, the deaths and the end of each slide after it.
 pub struct BattlePlugin;
 
 impl Plugin for BattlePlugin {
@@ -52,7 +54,11 @@ impl Plugin for BattlePlugin {
                 (pursue, follow, wake_giants, drive_giants)
                     .chain()
                     .before(close_ranks),
-                (strike, bury, land).chain().after(march),
+                (end_changes, relieve)
+                    .chain()
+                    .after(close_ranks)
+                    .before(trade_places),
+                (strike, tire, bury, land).chain().after(march),
             ),
         );
     }
@@ -91,10 +97,10 @@ pub fn nearest_in_reach<T>(from: Vec2, giants: impl IntoIterator<Item = (Vec2, T
 pub fn strike(
     time: Res<Time>,
     settings: Res<Settings>,
-    mut soldiers: Query<(&Soldier, &mut Reload)>,
+    mut soldiers: Query<(&Soldier, &mut Reload, &mut Stamina)>,
     mut giants: Query<(&Giant, &mut Health)>,
 ) {
-    for (soldier, mut reload) in &mut soldiers {
+    for (soldier, mut reload, mut stamina) in &mut soldiers {
         reload.0 = (reload.0 - time.delta_secs()).max(0.0);
         if reload.0 > 0.0 {
             continue;
@@ -111,6 +117,7 @@ pub fn strike(
             };
             health.left -= settings.warband.damage * times;
             reload.0 = settings.warband.hit_seconds;
+            stamina.spend(settings.stamina.hit_cost, &settings.stamina);
         }
     }
 }
@@ -134,13 +141,15 @@ mod tests {
     use super::*;
     use crate::{
         attack::{Following, order_attack},
+        control::cancel,
         giant::{Act, spawn_giants},
         knockback::Knocked,
         knockback::Splash,
         map::TileMap,
         movement::MovementPlugin,
         shields::shields_of,
-        soldier::spawn_warband,
+        soldier::{Selected, spawn_warband},
+        stamina::Stamina,
         wall::{InWall, StandingWalls, Wall, order_to_point, order_wall},
     };
 
@@ -233,6 +242,28 @@ mod tests {
 
         strike_after(&mut app, 0.2);
         assert!((left(&app, id) - 80.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn each_hit_uses_stamina() {
+        let mut app = app();
+        app.world_mut().resource_mut::<Settings>().stamina.hit_cost = 0.4;
+        giant(&mut app, Vec2::ZERO, 100.0);
+        let fighter = app
+            .world_mut()
+            .spawn((Soldier::at(Vec2::X), Reload::default()))
+            .id();
+        let waiting = app
+            .world_mut()
+            .spawn((Soldier::at(Vec2::X * 2.0), Reload::default()))
+            .id();
+
+        // One hit, then the wait for the next one.
+        strike_after(&mut app, 0.1);
+        strike_after(&mut app, 0.5);
+
+        let spent = [fighter, waiting].map(|id| app.world().get::<Stamina>(id).unwrap().spent);
+        assert_eq!(spent, [0.4, 0.0]);
     }
 
     #[test]
@@ -945,5 +976,368 @@ mod tests {
         taken.sort_unstable();
         assert_eq!(taken.len(), 27);
         assert_eq!(taken[..3], [0, 1, 2]);
+    }
+
+    fn ranks(app: &App, soldiers: &[Entity]) -> Vec<u16> {
+        soldiers
+            .iter()
+            .map(|&id| {
+                let member = app.world().get::<InWall>(id).unwrap();
+                app.world().get::<Wall>(member.wall).unwrap().places[member.place].rank
+            })
+            .collect()
+    }
+
+    fn positions(app: &App, soldiers: &[Entity]) -> Vec<Vec2> {
+        soldiers
+            .iter()
+            .map(|&id| app.world().get::<Soldier>(id).unwrap().position)
+            .collect()
+    }
+
+    /// The soldiers in three ranks against a giant that stands still. The front rank is tired, and
+    /// no one gets stamina back or loses it. Gives the app, run one step at a time, and each rank.
+    fn tired_front_rank() -> (App, [Vec<Entity>; 3]) {
+        tired_front_rank_before(-0.5).0
+    }
+
+    /// The same, with the giant in front of this `x`. Gives the giant too. The middle of the wall is
+    /// at about -0.5.
+    fn tired_front_rank_before(x: f32) -> ((App, [Vec<Entity>; 3]), Entity) {
+        let mut app = wall_on_open_ground(6.0);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.stamina.rest = 0.0;
+        settings.stamina.hit_cost = 0.0;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let all = soldiers(&mut app);
+        let rank_of = ranks(&app, &all);
+        let ranks: [Vec<Entity>; 3] = [0, 1, 2].map(|rank| {
+            let in_rank = all.iter().zip(&rank_of).filter(|&(_, &of)| of == rank);
+            in_rank.map(|(&id, _)| id).collect()
+        });
+        assert_eq!(ranks.each_ref().map(Vec::len), [10; 3]);
+        for &id in &ranks[0] {
+            let mut stamina = app.world_mut().get_mut::<Stamina>(id).unwrap();
+            stamina.spent = 0.9;
+            stamina.tired = true;
+        }
+        let giant = statue(&mut app, Vec2::new(x, 5.0));
+        ((app, ranks), giant)
+    }
+
+    fn depths(app: &mut App) -> Vec<u16> {
+        app.world_mut()
+            .run_system_once(
+                |settings: Res<Settings>,
+                 walls: Query<&Wall>,
+                 soldiers: Query<(&Soldier, Option<&InWall>, Has<Knocked>)>| {
+                    let ranks = soldiers
+                        .iter()
+                        .map(|(soldier, in_wall, in_air)| (soldier.position, in_wall, in_air));
+                    shields_of(ranks, &walls, settings.wall.spacing)
+                        .iter()
+                        .flatten()
+                        .map(|shields| shields.depth)
+                        .collect::<Vec<_>>()
+                },
+            )
+            .unwrap()
+    }
+
+    // The tired rank goes back one rank at a time, to the rear.
+    #[test]
+    fn a_tired_front_rank_goes_to_the_back_and_the_wall_keeps_its_shields() {
+        let (mut app, [front, second, third]) = tired_front_rank();
+        let all = [front.clone(), second.clone(), third.clone()].concat();
+        let stood = positions(&app, &all);
+
+        for step in 0..60 {
+            app.update();
+            assert_eq!(depths(&mut app), [3; 30], "step {step}");
+            // They pass each other in their own file, and no one is pushed out of it.
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert_eq!(ranks(&app, &front), [2; 10]);
+        assert_eq!(ranks(&app, &second), [0; 10]);
+        assert_eq!(ranks(&app, &third), [1; 10]);
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    // The walk takes longer in the bog, with a slow wall and with wide ranks. The change goes through
+    // all the same, and no one is shoved out of their file.
+    #[rstest]
+    #[case::in_the_bog('b', 1.0)]
+    #[case::with_a_slow_wall('.', 0.3)]
+    fn a_slow_change_of_places_goes_through(#[case] ground: char, #[case] speed: f32) {
+        let (mut app, [front, second, third]) = tired_front_rank();
+        let rows = format!("{}\n", ground.to_string().repeat(40)).repeat(30);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.map = TileMap::parse(&rows).unwrap();
+        settings.wall.speed = speed;
+        settings.terrain.bog_speed = 0.2;
+        settings.stamina.wade_cost = 0.0;
+        let all = [front.clone(), second.clone(), third.clone()].concat();
+        let stood = positions(&app, &all);
+
+        for step in 0..360 {
+            app.update();
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert_eq!(ranks(&app, &front), [2; 10]);
+        assert_eq!(ranks(&app, &second), [0; 10]);
+        assert_eq!(ranks(&app, &third), [1; 10]);
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    /// A wall for the chosen soldiers on a line from `from` to `to`.
+    fn wall_of(app: &mut App, chosen: &[Entity], from: Vec2, to: Vec2) {
+        let chosen = chosen.to_vec();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .filter(|(id, ..)| chosen.contains(id))
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+    }
+
+    // Two walls side by side, of 18 and 12 soldiers, each with its own giant and its own change.
+    #[test]
+    fn two_walls_change_places_at_the_same_time() {
+        let mut app = open_ground_battle();
+        let all = soldiers(&mut app);
+        let (first, second) = all.split_at(18);
+        wall_of(&mut app, first, Vec2::new(-5.0, 6.0), Vec2::new(-1.7, 6.0));
+        wall_of(&mut app, second, Vec2::new(-0.9, 6.0), Vec2::new(1.1, 6.0));
+        run(&mut app, 20);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.stamina.rest = 0.0;
+        settings.stamina.hit_cost = 0.0;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let rank_of = ranks(&app, &all);
+        let front: Vec<Entity> = all
+            .iter()
+            .zip(&rank_of)
+            .filter(|&(_, &rank)| rank == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &front {
+            let mut stamina = app.world_mut().get_mut::<Stamina>(id).unwrap();
+            stamina.spent = 0.9;
+            stamina.tired = true;
+        }
+        statue(&mut app, Vec2::new(-3.4, 5.0));
+        statue(&mut app, Vec2::new(0.1, 5.0));
+        let stood = positions(&app, &all);
+
+        for step in 0..120 {
+            app.update();
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert!(ranks(&app, &front).iter().all(|&rank| rank > 0));
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    // Three seconds in which every column changes twice, looked at on the way and not only at the
+    // end, where all runs stand on the same places.
+    fn rotated(frame_millis: u64) -> Vec<Vec<Vec2>> {
+        let (mut app, _) = tired_front_rank();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            frame_millis,
+        )));
+        let all = soldiers(&mut app);
+        (0..8)
+            .map(|_| {
+                // 376 ms is a whole number of frames of 8 and of 47 ms.
+                for _ in 0..376 / frame_millis {
+                    app.update();
+                }
+                positions(&app, &all)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_frame_rate_does_not_change_a_change_of_places() {
+        assert_eq!(rotated(8), rotated(47));
+    }
+
+    // The fighters step straight back out of reach, before the fit ones are close enough to hit.
+    #[rstest]
+    #[case::near_the_middle(0.9)]
+    #[case::near_one_end(2.0)]
+    #[case::at_the_very_end(2.7)]
+    fn an_attacking_wall_holds_while_its_fighters_change_places(#[case] x: f32) {
+        let ((mut app, [front, second, third]), giant) = tired_front_rank_before(x);
+        let all = [front.clone(), second.clone(), third.clone()].concat();
+        let wall = app.world().get::<InWall>(front[0]).unwrap().wall;
+        app.world_mut().entity_mut(wall).insert(Following(giant));
+        let stood = positions(&app, &all);
+        let middle = app.world().get::<Wall>(wall).unwrap().front.middle();
+
+        for step in 0..90 {
+            app.update();
+            let now = app.world().get::<Wall>(wall).unwrap().front.middle();
+            assert!(middle.distance(now) < 0.1, "step {step}: {middle} to {now}");
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert_eq!(ranks(&app, &front), [2; 10]);
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    // The one who fights steps back for a moment. The walls on that giant take their places from
+    // the wall that fights, so it must not stop counting as one.
+    #[test]
+    fn the_second_wall_on_a_giant_stays_while_the_first_changes_places() {
+        let mut app = open_ground_battle();
+        let all = soldiers(&mut app);
+        let (first, second) = all.split_at(18);
+        wall_of(&mut app, first, Vec2::new(-5.0, 6.0), Vec2::new(-1.7, 6.0));
+        wall_of(&mut app, second, Vec2::new(-0.9, 6.0), Vec2::new(1.1, 6.0));
+        run(&mut app, 20);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.stamina.rest = 0.0;
+        settings.stamina.hit_cost = 0.0;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        // At the far end of the first wall, so that only a soldier of it fights.
+        let giant = statue(&mut app, Vec2::new(-5.0, 5.0));
+        let walls = [first, second].map(|of| app.world().get::<InWall>(of[0]).unwrap().wall);
+        for wall in walls {
+            app.world_mut().entity_mut(wall).insert(Following(giant));
+        }
+        for _ in 0..600 {
+            app.update();
+        }
+        for (&id, rank) in first.iter().zip(ranks(&app, first)) {
+            if rank == 0 {
+                let mut stamina = app.world_mut().get_mut::<Stamina>(id).unwrap();
+                stamina.spent = 0.9;
+                stamina.tired = true;
+            }
+        }
+        let middles = |app: &App| walls.map(|w| app.world().get::<Wall>(w).unwrap().front.middle());
+        let stood = middles(&app);
+
+        for step in 0..120 {
+            app.update();
+            for (was, now) in stood.iter().zip(middles(&app)) {
+                assert!(was.distance(now) < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+    }
+
+    // The giant leaves reach with soldiers half way past each other. The wall goes after it, but
+    // not before they are through.
+    #[rstest]
+    #[case::back(Vec2::new(-0.5, 3.0))]
+    #[case::far_off(Vec2::new(-0.5, -5.0))]
+    fn an_attacking_wall_finishes_its_changes_before_it_moves(#[case] to: Vec2) {
+        let ((mut app, [front, second, third]), giant) = tired_front_rank_before(-0.5);
+        let all = [front.clone(), second, third].concat();
+        let wall = app.world().get::<InWall>(front[0]).unwrap().wall;
+        app.world_mut().entity_mut(wall).insert(Following(giant));
+        for _ in 0..8 {
+            app.update();
+        }
+        let stood = app.world().get::<Wall>(wall).unwrap().front.middle();
+        app.world_mut().get_mut::<Giant>(giant).unwrap().position = to;
+        let mut last = positions(&app, &all);
+
+        for step in 0..600 {
+            app.update();
+            let now = positions(&app, &all);
+            for (was, at) in last.iter().zip(&now) {
+                assert!(was.distance(*at) < 0.1, "step {step}: {was} to {at}");
+            }
+            last = now;
+        }
+
+        let now = app.world().get::<Wall>(wall).unwrap().front.middle();
+        assert!(
+            stood.distance(now) > 0.5,
+            "the wall stayed: {stood} to {now}"
+        );
+    }
+
+    #[test]
+    fn a_soldier_out_of_the_fight_gets_stamina_back_in_a_battle() {
+        let mut app = open_ground_battle();
+        let id = soldiers(&mut app)[0];
+        app.world_mut().get_mut::<Stamina>(id).unwrap().spent = 0.5;
+
+        run(&mut app, 2);
+
+        let spent = app.world().get::<Stamina>(id).unwrap().spent;
+        assert!(spent < 0.45, "{spent}");
+    }
+
+    // X in the middle of a change: the one who is taken out leaves for good, and the rest go on.
+    // They stand between two places, so the other one of the pair can brush them aside once.
+    #[rstest]
+    #[case::one_of_a_pair(1)]
+    #[case::the_whole_rank(10)]
+    fn a_soldier_who_leaves_while_changing_places_stays_out(#[case] count: usize) {
+        let (mut app, [front, ..]) = tired_front_rank();
+        for _ in 0..10 {
+            app.update();
+        }
+        let leaving = front[..count].to_vec();
+        let left_at = positions(&app, &leaving);
+        for &id in &leaving {
+            app.world_mut().entity_mut(id).insert(Selected);
+        }
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyX);
+        app.insert_resource(keys);
+        app.world_mut().run_system_once(cancel).unwrap();
+
+        for _ in 0..180 {
+            app.update();
+        }
+        let settled = positions(&app, &leaving);
+        for _ in 0..600 {
+            app.update();
+        }
+
+        for (was, now) in settled.iter().zip(positions(&app, &leaving)) {
+            assert!(was.distance(now) < 0.01, "{was} to {now}");
+        }
+        for (was, now) in left_at.iter().zip(settled) {
+            assert!(was.distance(now) < 1.0, "{was} to {now}");
+        }
+        assert!(
+            leaving
+                .iter()
+                .all(|&id| app.world().get::<InWall>(id).is_none())
+        );
+        if count == 1 {
+            // The other files went through with the change.
+            assert_eq!(ranks(&app, &front[1..]), [2; 9]);
+        }
     }
 }
