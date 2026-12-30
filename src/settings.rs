@@ -20,6 +20,8 @@ const MAX_GIANTS: u16 = 20;
 /// Shorter than this, and a giant cannot start a swing at a soldier who touches it.
 const MIN_GIANT_REACH: f32 = 1.2;
 const MAX_GIANT_REACH: f32 = 5.0;
+const MAX_KNOCKBACK: f32 = 10.0;
+const MAX_BACK_DAMAGE: f32 = 10.0;
 /// A giant sleeps at least this far off, so that no one can hit it before it wakes.
 const MIN_WAKE_DISTANCE: f32 = 2.0;
 
@@ -102,6 +104,10 @@ pub struct GiantSettings {
     pub rest_seconds: f32,
     /// A soldier this close to a giant wakes all of them.
     pub wake_distance: f32,
+    /// How far a swing throws a soldier who is not braced. 0 is not at all.
+    pub knockback: f32,
+    /// A hit from behind does this many times the damage.
+    pub back_damage: f32,
 }
 
 impl GiantSettings {
@@ -124,6 +130,14 @@ impl GiantSettings {
             (
                 "giants.wake_distance",
                 positive(self.wake_distance) && self.wake_distance >= MIN_WAKE_DISTANCE,
+            ),
+            (
+                "giants.knockback",
+                (0.0..=MAX_KNOCKBACK).contains(&self.knockback),
+            ),
+            (
+                "giants.back_damage",
+                (1.0..=MAX_BACK_DAMAGE).contains(&self.back_damage),
             ),
         ])
     }
@@ -154,7 +168,6 @@ impl TerrainSettings {
     }
 
     fn validate(&self) -> Result<(), SettingsError> {
-        let part = |value: f32| positive(value) && value <= 1.0;
         all_valid(&[
             ("terrain.bog_speed", part(self.bog_speed)),
             ("terrain.crossing_speed", part(self.crossing_speed)),
@@ -169,9 +182,19 @@ pub struct WallSettings {
     pub spacing: f32,
     /// The speed of a soldier who has reached their wall.
     pub speed: f32,
+    /// The part of a swing that gets through the shields from the front.
+    pub front_damage: f32,
+    /// Each soldier more in a column cuts that to this part again.
+    pub depth_damage: f32,
 }
 
 impl WallSettings {
+    /// The part of a swing from the front that gets through to a soldier in a column `depth` deep.
+    #[must_use]
+    pub fn let_through(&self, depth: u16) -> f32 {
+        self.front_damage * self.depth_damage.powi(i32::from(depth) - 1)
+    }
+
     fn validate(&self, run_speed: f32) -> Result<(), SettingsError> {
         all_valid(&[
             // Closer than two bodies, and the soldiers push each other for ever.
@@ -184,6 +207,8 @@ impl WallSettings {
                 "wall.speed",
                 positive(self.speed) && self.speed <= run_speed,
             ),
+            ("wall.front_damage", part(self.front_damage)),
+            ("wall.depth_damage", part(self.depth_damage)),
         ])
     }
 }
@@ -265,6 +290,11 @@ fn positive(value: f32) -> bool {
     value.is_finite() && value > 0.0
 }
 
+/// More than 0, at most 1.
+fn part(value: f32) -> bool {
+    positive(value) && value <= 1.0
+}
+
 /// # Errors
 /// Returns `BadValue` with the name of the first field that is not valid.
 fn all_valid(checks: &[(&'static str, bool)]) -> Result<(), SettingsError> {
@@ -332,6 +362,8 @@ reach = 1.8
 wind_up_seconds = 1.25
 rest_seconds = 1.5
 wake_distance = 10.5
+knockback = 1.5
+back_damage = 2.0
 
 [terrain]
 bog_speed = 0.4
@@ -340,6 +372,8 @@ crossing_speed = 0.6
 [wall]
 spacing = 0.65
 speed = 1.5
+front_damage = 0.4
+depth_damage = 0.5
 
 [map]
 rows = """
@@ -453,6 +487,19 @@ rows = """
     #[case::wake_too_close("wake_distance = 10.5", "wake_distance = 1.9", ErrorCode::BadValue)]
     #[case::wake_never_ends("wake_distance = 10.5", "wake_distance = inf", ErrorCode::BadValue)]
     #[case::unknown_giant_key("[giants]", "[giants]\nextra = 1", ErrorCode::Syntax)]
+    #[case::shields_that_stop_all("front_damage = 0.4", "front_damage = 0.0", ErrorCode::BadValue)]
+    #[case::shields_that_add_damage(
+        "front_damage = 0.4",
+        "front_damage = 1.1",
+        ErrorCode::BadValue
+    )]
+    #[case::depth_that_stops_all("depth_damage = 0.5", "depth_damage = 0.0", ErrorCode::BadValue)]
+    #[case::depth_that_adds_damage("depth_damage = 0.5", "depth_damage = 1.1", ErrorCode::BadValue)]
+    #[case::knockback_to_the_front("knockback = 1.5", "knockback = -0.1", ErrorCode::BadValue)]
+    #[case::knockback_too_far("knockback = 1.5", "knockback = 10.1", ErrorCode::BadValue)]
+    #[case::knockback_not_a_number("knockback = 1.5", "knockback = nan", ErrorCode::BadValue)]
+    #[case::a_back_hit_that_is_weak("back_damage = 2.0", "back_damage = 0.9", ErrorCode::BadValue)]
+    #[case::a_back_hit_too_hard("back_damage = 2.0", "back_damage = 10.1", ErrorCode::BadValue)]
     fn rejects_a_bad_file(#[case] old: &str, #[case] new: &str, #[case] code: ErrorCode) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -477,6 +524,12 @@ rows = """
     #[case::shortest_reach("reach = 1.8", "reach = 1.2")]
     #[case::longest_reach("reach = 1.8", "reach = 5.0")]
     #[case::closest_wake("wake_distance = 10.5", "wake_distance = 2.0")]
+    #[case::no_shield_protection("front_damage = 0.4", "front_damage = 1.0")]
+    #[case::no_depth_protection("depth_damage = 0.5", "depth_damage = 1.0")]
+    #[case::no_knockback("knockback = 1.5", "knockback = 0.0")]
+    #[case::furthest_knockback("knockback = 1.5", "knockback = 10.0")]
+    #[case::no_back_bonus("back_damage = 2.0", "back_damage = 1.0")]
+    #[case::hardest_back_hit("back_damage = 2.0", "back_damage = 10.0")]
     fn accepts_values_inside_the_limits(#[case] old: &str, #[case] new: &str) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");

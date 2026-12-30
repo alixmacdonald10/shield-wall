@@ -1,11 +1,15 @@
-//! Draws the front of a wall and which way it faces.
+//! Draws the front of a wall, which way it faces and the shields of its soldiers.
 
 use bevy::prelude::*;
 
 use crate::{
+    battle_view::BattleLines,
     control::RightDrag,
+    knockback::Knocked,
+    map::BODY_RADIUS,
     settings::Settings,
-    soldier::Selected,
+    shields::shields_of,
+    soldier::{SOLDIER_HEIGHT, Selected, Soldier},
     wall::{Front, InWall, MIN_WALL, Wall},
 };
 
@@ -14,6 +18,39 @@ const ARROW_LENGTH: f32 = 2.2;
 const ARROW_HEAD: f32 = 0.6;
 /// Lifts the lines off the ground, so that the tile does not cover them.
 const LINE_LIFT: f32 = 0.05;
+/// Half of the width of the line that shows a shield, in tiles.
+const SHIELD_HALF_WIDTH: f32 = 0.24;
+
+/// Shows a shield at the front of each soldier who has one, white when their column is braced.
+pub fn show_shields(
+    settings: Res<Settings>,
+    walls: Query<&Wall>,
+    soldiers: Query<(&Soldier, Option<&InWall>, Has<Knocked>)>,
+    mut gizmos: Gizmos<BattleLines>,
+) {
+    let ranks = soldiers
+        .iter()
+        .map(|(soldier, in_wall, in_air)| (soldier.position, in_wall, in_air));
+    let covers = shields_of(ranks, &walls, settings.wall.spacing);
+    for ((soldier, ..), cover) in soldiers.iter().zip(covers) {
+        let Some(cover) = cover else {
+            continue;
+        };
+        let height = settings.map.ground_height(soldier.position) + SOLDIER_HEIGHT;
+        let middle = soldier.position + cover.facing * BODY_RADIUS;
+        let half = cover.facing.perp() * SHIELD_HALF_WIDTH;
+        let color = if cover.braced() {
+            Color::WHITE
+        } else {
+            Color::srgb(0.15, 0.4, 1.0)
+        };
+        gizmos.line(
+            Vec3::new(middle.x - half.x, height, middle.y - half.y),
+            Vec3::new(middle.x + half.x, height, middle.y + half.y),
+            color,
+        );
+    }
+}
 
 /// Shows the line that is being drawn, and the walls of the selected soldiers.
 pub fn show_walls(

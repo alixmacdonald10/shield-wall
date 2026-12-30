@@ -20,6 +20,8 @@ use crate::{
 const DRAG_PIXELS: f32 = 6.0;
 /// How much wider than its box a soldier is to a click, on each side, in tiles.
 const CLICK_PAD: f32 = 0.1;
+/// The same for a giant: its face juts out this far, and a turned box reaches this far at a corner.
+const GIANT_CLICK_PAD: f32 = 0.2;
 
 /// The left press that is going on: where it started and where the pointer is, in window pixels.
 #[derive(Resource, Default)]
@@ -163,7 +165,7 @@ fn under_pointer(
 
 /// The giant whose box the pointer ray meets first.
 fn giant_under(ray: Ray3d, map: &TileMap, giants: &Query<(Entity, &Giant)>) -> Option<Entity> {
-    let half_size = Vec3::new(GIANT_RADIUS, GIANT_HEIGHT / 2.0, GIANT_RADIUS);
+    let half_size = Vec3::new(GIANT_RADIUS, GIANT_HEIGHT / 2.0, GIANT_RADIUS) + GIANT_CLICK_PAD;
     let boxes = giants.iter().map(|(entity, giant)| {
         let solid = Aabb3d::new(giant_centre(map, giant.position), half_size);
         (entity, solid)
@@ -696,6 +698,38 @@ mod tests {
 
     fn attacks(app: &App, soldiers: [Entity; 3]) -> [bool; 3] {
         soldiers.map(|soldier| app.world().get::<Attacking>(soldier).is_some())
+    }
+
+    // The box turns with the giant and has a face that juts out, so a click has some room round it.
+    #[rstest]
+    #[case::the_corner_of_a_turned_giant(
+        Vec2::ONE,
+        on_screen(GIANT + Vec2::new(0.65, 0.0), GIANT_HEIGHT / 2.0),
+        true
+    )]
+    #[case::the_face_of_a_giant_that_looks_away(
+        Vec2::NEG_Y,
+        on_screen(GIANT + Vec2::new(0.0, -0.65), GIANT_HEIGHT + 0.15),
+        true
+    )]
+    #[case::just_past_the_corner(
+        Vec2::ONE,
+        on_screen(GIANT + Vec2::new(0.8, 0.0), GIANT_HEIGHT / 2.0),
+        false
+    )]
+    fn a_right_click_on_the_edge_of_a_giant_attacks_it(
+        #[case] facing: Vec2,
+        #[case] cursor: Vec2,
+        #[case] attack: bool,
+    ) {
+        let (mut app, soldiers) = app();
+        let giant = add_giant(&mut app);
+        app.world_mut().get_mut::<Giant>(giant).unwrap().facing = facing.normalize();
+        drag(&mut app, body(LEFT), body(LEFT));
+
+        right_click(&mut app, cursor);
+
+        assert_eq!(attacks(&app, soldiers), [attack, false, false]);
     }
 
     #[rstest]
