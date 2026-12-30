@@ -882,6 +882,29 @@ mod tests {
         }
     }
 
+    // A soldier can stand a little off their place, having given up on it, when they change places.
+    #[test]
+    fn a_soldier_who_had_given_up_walks_to_the_place_that_they_change_to() {
+        let mut world = World::new();
+        world.insert_resource(settings(open_ground()));
+        world.init_resource::<Time>();
+        let front = Front::new(Vec2::ZERO, Vec2::X, 2, 1.0).unwrap();
+        let places = front.places(&open_ground(), 2, &[]);
+        let to = places[1].position;
+        let wall = world.spawn(Wall { front, places }).id();
+        let at = Vec2::new(0.0, 0.3);
+        let mut member = InWall::new(wall, 0, true);
+        member.still_at = at;
+        member.still_for = STALL_SECONDS + 1.0;
+        let soldier = world.spawn((Soldier::at(at), member)).id();
+
+        world.get_mut::<InWall>(soldier).unwrap().change_to(1, 1.0);
+        world.run_system_once(hold_places).unwrap();
+
+        let route = &world.get::<Soldier>(soldier).unwrap().route;
+        assert_eq!(route.back(), Some(&to));
+    }
+
     #[test]
     fn a_line_in_deep_water_has_no_places() {
         let map = TileMap::parse(&"~~~~~~~~~~\n".repeat(10)).unwrap();

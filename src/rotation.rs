@@ -307,6 +307,7 @@ mod tests {
     #[case::a_giant_behind_the_wall(&[Vec2::new(0.0, 2.65)], false)]
     #[case::a_giant_beside_the_rear_rank(&[Vec2::new(-1.0, 1.65)], false)]
     #[case::a_giant_level_with_the_front_rank(&[Vec2::new(-1.0, 1.0)], true)]
+    #[case::a_giant_a_little_inside_the_front_rank(&[Vec2::new(-1.0, 1.2)], true)]
     // The one in front makes it a fight, and the soldiers must not go back to the other one.
     #[case::one_in_front_and_one_behind(&[Vec2::ZERO, Vec2::new(0.0, 2.65)], false)]
     fn no_one_goes_back_towards_a_giant(#[case] giants: &[Vec2], #[case] changes: bool) {

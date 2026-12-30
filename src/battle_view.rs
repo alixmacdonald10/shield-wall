@@ -22,8 +22,9 @@ const GROUND_LIFT: f32 = 0.05;
 const SOLDIER_BAR: f32 = 0.6;
 const GIANT_BAR: f32 = 1.4;
 const BAR_GAP: f32 = 0.25;
-/// How far the stamina bar of a soldier sits under the health bar.
-const STAMINA_DROP: f32 = 0.12;
+/// How far the stamina bar sits under the health bar, as a part of the distance to the camera, so
+/// that the gap on the screen is the same at every zoom.
+const STAMINA_DROP: f32 = 0.006;
 const TARGET_RADIUS: f32 = GIANT_RADIUS + 0.35;
 /// The seconds that the thrust of a hit stays on the screen.
 const STAB_SECONDS: f32 = 0.2;
@@ -239,13 +240,16 @@ pub fn show_stamina(
     camera: Single<&GlobalTransform, With<Camera3d>>,
     mut gizmos: Gizmos<BattleLines>,
 ) {
-    let across = camera.right();
+    let (across, up) = (camera.right(), camera.up());
     for (soldier, stamina) in &soldiers {
         if stamina.spent <= 0.0 {
             continue;
         }
         let position = soldier.position;
-        let top = settings.map.ground_height(position) + SOLDIER_HEIGHT + BAR_GAP - STAMINA_DROP;
+        let top = settings.map.ground_height(position) + SOLDIER_HEIGHT + BAR_GAP;
+        let health_bar = Vec3::new(position.x, top, position.y);
+        // Down the screen, not down in the world, where a tilted camera shows less of it.
+        let drop = up * (camera.translation().distance(health_bar) * STAMINA_DROP);
         let color = if stamina.tired {
             Color::srgb(1.0, 0.55, 0.0)
         } else {
@@ -253,7 +257,7 @@ pub fn show_stamina(
         };
         draw_bar(
             &mut gizmos,
-            Vec3::new(position.x, top, position.y),
+            health_bar - drop,
             across * SOLDIER_BAR,
             1.0 - stamina.spent,
             [color, Color::srgb(0.05, 0.08, 0.2)],
