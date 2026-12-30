@@ -6,14 +6,15 @@ use crate::{
     battle::Health,
     giant::Giant,
     knockback::Knocked,
+    map::BODY_RADIUS,
     settings::Settings,
     soldier::Soldier,
     stamina::Stamina,
     wall::{HOLD_SLACK, InWall, Place, Wall, on_place},
 };
 
-/// A change of places takes about 0.3 seconds. One that something holds up is over after this.
-const CHANGE_SECONDS: f32 = 1.0;
+/// A change that something holds up is over after this many times the time of its walk.
+const CHANGE_SLACK: f32 = 2.0;
 
 /// What a change of places reads and writes of a soldier in a wall.
 type Comrade = (
@@ -35,8 +36,8 @@ struct Ready {
 }
 
 /// While a wall is in the fight, each tired or badly hurt soldier changes places with the fit
-/// comrade who stands directly behind them. A wall is in the fight while a swing of a giant can
-/// reach one of its soldiers.
+/// comrade who stands directly behind them. A wall is in the fight while a giant in front of it can
+/// reach one of its soldiers. No one goes back to where a giant beside or behind the wall can reach.
 // TODO: add a manual order to rotate ranks to the UI.
 pub fn relieve(
     time: Res<Time>,
@@ -68,11 +69,14 @@ pub fn relieve(
                 .iter()
                 .filter(move |(_, member, ..)| member.wall == wall_id)
         };
-        let fights = comrades().any(|(_, _, soldier, ..)| {
-            giants
-                .iter()
-                .any(|giant| giant.position.distance(soldier.position) <= settings.giants.reach)
-        });
+        let (middle, facing) = (wall.front.middle(), wall.front.facing());
+        let ahead = |giant: &Giant| (giant.position - middle).dot(facing) >= -BODY_RADIUS;
+        let reaches =
+            |giant: &Giant, at: Vec2| giant.position.distance(at) <= settings.giants.reach;
+        let fights = giants
+            .iter()
+            .filter(|giant| ahead(giant))
+            .any(|giant| comrades().any(|(_, _, soldier, ..)| reaches(giant, soldier.position)));
         if !fights {
             continue;
         }
@@ -101,13 +105,26 @@ pub fn relieve(
             let Some(rear) = behind else {
                 continue;
             };
+            let exposed = giants
+                .iter()
+                .any(|giant| !ahead(giant) && reaches(giant, rear.place.position));
+            if exposed {
+                continue;
+            }
+            // Twice the walk, at the wall speed on the slower ground of the two places.
+            let (from, to) = (front.place.position, rear.place.position);
+            let ground = [from, to]
+                .map(|at| settings.terrain.speed_at(&settings.map, at))
+                .into_iter()
+                .fold(1.0, f32::min);
+            let seconds = CHANGE_SLACK * from.distance(to) / (settings.wall.speed * ground);
             let Ok([mut back, mut up]) = members.get_many_mut([front.id, rear.id]) else {
                 continue;
             };
             for ((_, member, soldier, ..), place) in
                 [(&mut back, rear.index), (&mut up, front.index)]
             {
-                member.change_to(place, CHANGE_SECONDS);
+                member.change_to(place, seconds);
                 soldier.route.clear();
             }
         }
@@ -267,6 +284,57 @@ mod tests {
         let places = places_after(&soldiers, Vec2::new(0.0, giant));
 
         assert_eq!(places, if changes { [1, 0] } else { [0, 1] });
+    }
+
+    // The wall faces up the screen, so a giant below it is at its back.
+    #[rstest]
+    #[case::a_giant_behind_the_wall(&[Vec2::new(0.0, 2.65)], false)]
+    #[case::a_giant_beside_the_rear_rank(&[Vec2::new(-1.0, 1.65)], false)]
+    #[case::a_giant_level_with_the_front_rank(&[Vec2::new(-1.0, 1.0)], true)]
+    // The one in front makes it a fight, and the soldiers must not go back to the other one.
+    #[case::one_in_front_and_one_behind(&[Vec2::ZERO, Vec2::new(0.0, 2.65)], false)]
+    fn no_one_goes_back_towards_a_giant(#[case] giants: &[Vec2], #[case] changes: bool) {
+        let mut app = app();
+        let ids = wall(&mut app, &[(0, 0, Tired), (1, 0, Fit)]);
+        for &at in giants {
+            app.world_mut().spawn(Giant::at(at));
+        }
+
+        step(&mut app, 0.01);
+
+        let places: Vec<usize> = ids
+            .iter()
+            .map(|&id| app.world().get::<InWall>(id).unwrap().place)
+            .collect();
+        assert_eq!(places, if changes { [1, 0] } else { [0, 1] });
+    }
+
+    // It can hit one end of the wall from behind. That is no fight for a file at the other end.
+    #[test]
+    fn a_giant_behind_the_wall_does_not_start_changes_elsewhere_in_it() {
+        let soldiers = [(0, 0, Fit), (0, 6, Tired), (1, 6, Fit)];
+
+        let places = places_after(&soldiers, spot(1, 0) + Vec2::Y);
+
+        assert_eq!(places, [0, 1, 2]);
+    }
+
+    // A giant at the back of one end of a wall leaves the files away from it free to change.
+    #[test]
+    fn a_giant_at_the_back_of_one_file_holds_only_that_file() {
+        let soldiers = [(0, 0, Tired), (1, 0, Fit), (0, 6, Tired), (1, 6, Fit)];
+        let mut app = app();
+        let ids = wall(&mut app, &soldiers);
+        app.world_mut().spawn(Giant::at(Vec2::ZERO));
+        app.world_mut().spawn(Giant::at(spot(1, 6) + Vec2::Y * 1.0));
+
+        step(&mut app, 0.01);
+
+        let places: Vec<usize> = ids
+            .iter()
+            .map(|&id| app.world().get::<InWall>(id).unwrap().place)
+            .collect();
+        assert_eq!(places, [1, 0, 2, 3]);
     }
 
     #[test]

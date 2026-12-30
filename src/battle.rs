@@ -1059,6 +1059,120 @@ mod tests {
         assert_eq!(out_of_place(&mut app), 0);
     }
 
+    // The walk takes longer in the bog, with a slow wall and with wide ranks. The change goes through
+    // all the same, and no one is shoved out of their file.
+    #[rstest]
+    #[case::in_the_bog('b', 1.0)]
+    #[case::with_a_slow_wall('.', 0.3)]
+    fn a_slow_change_of_places_goes_through(#[case] ground: char, #[case] speed: f32) {
+        let (mut app, [front, second, third]) = tired_front_rank();
+        let rows = format!("{}\n", ground.to_string().repeat(40)).repeat(30);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.map = TileMap::parse(&rows).unwrap();
+        settings.wall.speed = speed;
+        settings.terrain.bog_speed = 0.2;
+        settings.stamina.wade_cost = 0.0;
+        let all = [front.clone(), second.clone(), third.clone()].concat();
+        let stood = positions(&app, &all);
+
+        for step in 0..360 {
+            app.update();
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert_eq!(ranks(&app, &front), [2; 10]);
+        assert_eq!(ranks(&app, &second), [0; 10]);
+        assert_eq!(ranks(&app, &third), [1; 10]);
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    /// A wall for the chosen soldiers on a line from `from` to `to`.
+    fn wall_of(app: &mut App, chosen: &[Entity], from: Vec2, to: Vec2) {
+        let chosen = chosen.to_vec();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      settings: Res<Settings>,
+                      standing: StandingWalls,
+                      mut soldiers: Query<(Entity, &mut Soldier, Option<&InWall>)>| {
+                    let ordered = soldiers
+                        .iter_mut()
+                        .filter(|(id, ..)| chosen.contains(id))
+                        .map(|(id, soldier, old)| (id, soldier.into_inner(), old));
+                    order_wall(&mut commands, &settings, &standing, ordered, from, to);
+                },
+            )
+            .unwrap();
+    }
+
+    // Two walls side by side, of 18 and 12 soldiers, each with its own giant and its own change.
+    #[test]
+    fn two_walls_change_places_at_the_same_time() {
+        let mut app = open_ground_battle();
+        let all = soldiers(&mut app);
+        let (first, second) = all.split_at(18);
+        wall_of(&mut app, first, Vec2::new(-5.0, 6.0), Vec2::new(-1.7, 6.0));
+        wall_of(&mut app, second, Vec2::new(-0.9, 6.0), Vec2::new(1.1, 6.0));
+        run(&mut app, 20);
+        let mut settings = app.world_mut().resource_mut::<Settings>();
+        settings.stamina.rest = 0.0;
+        settings.stamina.hit_cost = 0.0;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1.0 / 60.0,
+        )));
+        let rank_of = ranks(&app, &all);
+        let front: Vec<Entity> = all
+            .iter()
+            .zip(&rank_of)
+            .filter(|&(_, &rank)| rank == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &front {
+            let mut stamina = app.world_mut().get_mut::<Stamina>(id).unwrap();
+            stamina.spent = 0.9;
+            stamina.tired = true;
+        }
+        statue(&mut app, Vec2::new(-3.4, 5.0));
+        statue(&mut app, Vec2::new(0.1, 5.0));
+        let stood = positions(&app, &all);
+
+        for step in 0..120 {
+            app.update();
+            for (was, now) in stood.iter().zip(positions(&app, &all)) {
+                assert!((was.x - now.x).abs() < 0.1, "step {step}: {was} to {now}");
+            }
+        }
+
+        assert!(ranks(&app, &front).iter().all(|&rank| rank > 0));
+        assert_eq!(out_of_place(&mut app), 0);
+    }
+
+    // Three seconds in which every column changes twice, looked at on the way and not only at the
+    // end, where all runs stand on the same places.
+    fn rotated(frame_millis: u64) -> Vec<Vec<Vec2>> {
+        let (mut app, _) = tired_front_rank();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            frame_millis,
+        )));
+        let all = soldiers(&mut app);
+        (0..8)
+            .map(|_| {
+                // 376 ms is a whole number of frames of 8 and of 47 ms.
+                for _ in 0..376 / frame_millis {
+                    app.update();
+                }
+                positions(&app, &all)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_frame_rate_does_not_change_a_change_of_places() {
+        assert_eq!(rotated(8), rotated(47));
+    }
+
     // X in the middle of a change: the one who is taken out leaves for good, and the rest go on.
     // They stand between two places, so the other one of the pair can brush them aside once.
     #[rstest]

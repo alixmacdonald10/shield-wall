@@ -83,7 +83,8 @@ The demo works if:
 - A tired soldier is exhausted and takes much more damage until much of the stamina is back.
 - Wounds do not heal.
 - While a wall is in the fight, a tired or badly hurt soldier changes places with the fit one directly behind. This is automatic. Each change takes them one rank back, so they end at the rear.
-- A wall is in the fight while a swing can reach one of its soldiers.
+- A wall is in the fight while a giant in front of it can reach one of its soldiers.
+- No soldier goes back to where a giant at the side or the rear of the wall can reach them.
 - The two who change places keep their shields, and pass each other.
 - With no fit soldier behind, as in a wall of one rank, a soldier stays where they are.
 - Exhaustion does not change move speed or attack speed.
