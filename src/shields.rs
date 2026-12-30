@@ -88,10 +88,11 @@ fn shields(soldiers: &[(Vec2, Option<Member>)], spacing: f32) -> Vec<Option<Shie
                     continue;
                 };
                 let apart = comrade.place.position - member.place.position;
-                // Two who change places are out of step for a moment, and keep their shields.
-                let passing = (member.changing || comrade.changing)
-                    && at.distance(position) <= 2.0 * spacing + SLACK;
-                if other == index || ((at - position).distance(apart) > SLACK && !passing) {
+                // Two who change places are out of step by up to two places, and keep their
+                // shields.
+                let passing = member.changing || comrade.changing;
+                let slack = SLACK + if passing { 2.0 * spacing } else { 0.0 };
+                if other == index || (at - position).distance(apart) > slack {
                     continue;
                 }
                 // The next place along, across or at a slant.
@@ -231,11 +232,25 @@ mod tests {
     }
 
     #[test]
+    fn a_deep_column_keeps_its_count_while_two_of_it_change_places() {
+        let mut soldiers = [0, 1, 2, 3, 4, 5].map(|rank| placed(1, rank, 0));
+        let (first, second) = (soldiers[0].0, soldiers[1].0);
+        changing(&mut soldiers[0], first);
+        changing(&mut soldiers[1], second);
+        // Their places are each other's, at the start of the change.
+        let places = [soldiers[0].1, soldiers[1].1].map(|member| member.unwrap().place);
+        soldiers[0].1.as_mut().unwrap().place = places[1];
+        soldiers[1].1.as_mut().unwrap().place = places[0];
+
+        assert_eq!(depths(&soldiers), [Some(6); 6]);
+    }
+
+    #[test]
     fn changing_places_does_not_join_a_soldier_to_one_who_is_far_off() {
         let mut soldiers = [placed(1, 0, 0), placed(1, 1, 0)];
         changing(
             &mut soldiers[0],
-            Vec2::new(0.0, -2.0 * SPACING - SLACK + SPACING - 0.01),
+            Vec2::new(0.0, -2.0 * SPACING - SLACK - 0.01),
         );
 
         assert_eq!(depths(&soldiers), [None, None]);

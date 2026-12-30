@@ -16,17 +16,17 @@ use crate::{
 /// A change that something holds up is over after this many times the time of its walk.
 const CHANGE_SLACK: f32 = 2.0;
 
-/// What a change of places reads and writes of a soldier in a wall.
+/// What a change of places reads of a soldier in a wall, and the place that it writes.
 type Comrade = (
     Entity,
     &'static mut InWall,
-    &'static mut Soldier,
+    &'static Soldier,
     &'static Health,
     &'static Stamina,
     Has<Knocked>,
 );
 
-/// A soldier who is free to change places: in their place and on their feet.
+/// A soldier who is free to change places: standing in their place.
 struct Ready {
     id: Entity,
     index: usize,
@@ -35,25 +35,20 @@ struct Ready {
     spent: bool,
 }
 
-/// While a wall is in the fight, each tired or badly hurt soldier changes places with the fit
-/// comrade who stands directly behind them. A wall is in the fight while a giant in front of it can
-/// reach one of its soldiers. No one goes back to where a giant beside or behind the wall can reach.
-// TODO: add a manual order to rotate ranks to the UI.
-pub fn relieve(
+/// Ends each change of places whose walk is over, or that has taken too long.
+pub fn end_changes(
     time: Res<Time>,
-    settings: Res<Settings>,
-    walls: Query<(Entity, &Wall)>,
-    giants: Query<&Giant>,
-    mut members: Query<Comrade>,
+    walls: Query<&Wall>,
+    mut members: Query<(&mut InWall, &Soldier)>,
 ) {
-    for (_, mut member, soldier, ..) in &mut members {
+    for (mut member, soldier) in &mut members {
         if member.changing <= 0.0 {
             continue;
         }
         let place = walls
             .get(member.wall)
             .ok()
-            .and_then(|(_, wall)| wall.places.get(member.place));
+            .and_then(|wall| wall.places.get(member.place));
         // The end of the walk, not the last part of it: the two can still overlap there.
         let arrived = soldier.route.is_empty()
             && place.is_some_and(|place| soldier.position.distance(place.position) <= HOLD_SLACK);
@@ -63,6 +58,18 @@ pub fn relieve(
             (member.changing - time.delta_secs()).max(0.0)
         };
     }
+}
+
+/// While a wall is in the fight, each tired or badly hurt soldier changes places with the fit
+/// comrade who stands directly behind them. A wall is in the fight while a giant in front of it can
+/// reach one of its soldiers. No one goes back to where a giant beside or behind the wall can reach.
+// TODO: add a manual order to rotate ranks to the UI.
+pub fn relieve(
+    settings: Res<Settings>,
+    walls: Query<(Entity, &Wall)>,
+    giants: Query<&Giant>,
+    mut members: Query<Comrade>,
+) {
     for (wall_id, wall) in &walls {
         let comrades = || {
             members
@@ -83,9 +90,11 @@ pub fn relieve(
         let ready: Vec<Ready> = comrades()
             .filter_map(|(id, member, soldier, health, stamina, in_air)| {
                 let place = *wall.places.get(member.place)?;
+                // One who still walks would take longer than the walk of the change.
                 let free = member.formed
                     && member.changing <= 0.0
                     && !in_air
+                    && soldier.route.is_empty()
                     && on_place(soldier.position, place.position);
                 free.then_some(Ready {
                     id,
@@ -121,12 +130,8 @@ pub fn relieve(
             let Ok([mut back, mut up]) = members.get_many_mut([front.id, rear.id]) else {
                 continue;
             };
-            for ((_, member, soldier, ..), place) in
-                [(&mut back, rear.index), (&mut up, front.index)]
-            {
-                member.change_to(place, seconds);
-                soldier.route.clear();
-            }
+            back.1.change_to(rear.index, seconds);
+            up.1.change_to(front.index, seconds);
         }
     }
 }
@@ -157,8 +162,14 @@ mod tests {
         InTheAir,
         OffPlace,
         Changing,
+        /// Fit and near the place, with a route.
+        Walking,
+        /// The same, and tired.
+        TiredWalking,
     }
-    use Is::{Changing, Fit, Health as Left, InTheAir, Joining, OffPlace, Tired};
+    use Is::{
+        Changing, Fit, Health as Left, InTheAir, Joining, OffPlace, Tired, TiredWalking, Walking,
+    };
 
     fn app() -> App {
         let mut settings = Settings::parse(include_str!("../settings.toml")).unwrap();
@@ -201,7 +212,9 @@ mod tests {
                     at.x += 0.3;
                 }
                 let mut soldier = Soldier::at(at);
-                soldier.route.push_back(at);
+                if matches!(state, Walking | TiredWalking) {
+                    soldier.route.push_back(at);
+                }
                 let mut member = InWall::new(wall, place, state != Joining);
                 if state == Changing {
                     member.changing = 0.5;
@@ -212,7 +225,7 @@ mod tests {
                 };
                 let stamina = Stamina {
                     spent: 0.0,
-                    tired: state == Tired,
+                    tired: matches!(state, Tired | TiredWalking),
                 };
                 let health = Health {
                     left: health,
@@ -267,6 +280,9 @@ mod tests {
     #[case::the_one_behind_is_thrown(Tired, InTheAir, false)]
     #[case::the_one_behind_is_away(Tired, OffPlace, false)]
     #[case::the_one_behind_is_on_the_move(Tired, Changing, false)]
+    // Close to the place is not enough: the walk that is left adds to the walk of the change.
+    #[case::the_one_behind_still_walks(Tired, Walking, false)]
+    #[case::still_walks_to_the_place(TiredWalking, Fit, false)]
     fn who_changes_places(#[case] front: Is, #[case] rear: Is, #[case] changes: bool) {
         let soldiers = [(0, 0, front), (1, 0, rear)];
 
@@ -382,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn both_walk_to_their_new_places_and_are_marked() {
+    fn both_that_change_places_are_marked() {
         let mut app = app();
         let ids = wall(&mut app, &[(0, 0, Tired), (1, 0, Fit)]);
         app.world_mut().spawn(Giant::at(Vec2::ZERO));
@@ -392,8 +408,6 @@ mod tests {
         for id in ids {
             let member = app.world().get::<InWall>(id).unwrap();
             assert!(member.changing > 0.0 && member.formed);
-            // A new route is planned to the new place.
-            assert_eq!(app.world().get::<Soldier>(id).unwrap().route.len(), 0);
         }
     }
 
@@ -404,11 +418,14 @@ mod tests {
         let ids = wall(&mut app, &[(0, 0, Changing), (1, 0, Fit)]);
         let mut soldier = app.world_mut().get_mut::<Soldier>(ids[0]).unwrap();
         soldier.position = spot(0, 0) + Vec2::X * off;
-        if !walks {
-            soldier.route.clear();
+        if walks {
+            soldier.route.push_back(spot(0, 0));
         }
 
-        step(&mut app, seconds);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
+        app.world_mut().run_system_once(end_changes).unwrap();
 
         app.world().get::<InWall>(ids[0]).unwrap().changing
     }

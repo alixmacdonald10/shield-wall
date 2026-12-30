@@ -126,13 +126,15 @@ pub fn follow(
                     if member.wall != id {
                         return false;
                     }
-                    // One who changes places counts as on their place.
-                    let place = if member.changing > 0.0 {
-                        soldier.position
+                    let place = wall.places[member.place].position;
+                    // One who changes places counts as on their new place. The fit one takes the
+                    // front, so the wall fights on, and the walls beside it keep their anchor.
+                    let at = if member.changing > 0.0 {
+                        place
                     } else {
-                        wall.places[member.place].position
+                        soldier.position
                     };
-                    fights(soldier.position, place, wall.front.facing(), giant.position)
+                    fights(at, place, wall.front.facing(), giant.position)
                 });
                 (id, wall, fights)
             })
@@ -149,11 +151,15 @@ pub fn follow(
         };
         let moving: Vec<(Entity, &Wall, Front)> = line_up(&settings, group, from, giant.position)
             .into_iter()
-            .filter(|(_, wall, front, fights)| {
+            .filter(|(id, wall, front, fights)| {
+                // A new layout would leave two who pass each other half way through.
+                let changing = members
+                    .iter()
+                    .any(|(.., member)| member.wall == *id && member.changing > 0.0);
                 // Near its new place is not enough: a wall that must turn round can be near it.
                 let there = front.middle().distance(wall.front.middle()) < NEAR_ENOUGH
                     && front.facing().dot(wall.front.facing()) > SAME_FACING;
-                !*fights && !there
+                !*fights && !there && !changing
             })
             .map(|(id, wall, front, _)| (id, wall, front))
             .collect();
