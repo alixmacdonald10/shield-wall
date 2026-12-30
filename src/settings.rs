@@ -22,6 +22,7 @@ const MIN_GIANT_REACH: f32 = 1.2;
 const MAX_GIANT_REACH: f32 = 5.0;
 const MAX_KNOCKBACK: f32 = 10.0;
 const MAX_BACK_DAMAGE: f32 = 10.0;
+const MAX_EXHAUSTED_DAMAGE: f32 = 10.0;
 /// A giant sleeps at least this far off, so that no one can hit it before it wakes.
 const MIN_WAKE_DISTANCE: f32 = 2.0;
 
@@ -186,6 +187,8 @@ pub struct WallSettings {
     pub front_damage: f32,
     /// Each soldier more in a column cuts that to this part again.
     pub depth_damage: f32,
+    /// With less than this part of their health, a soldier goes to the back.
+    pub hurt_below: f32,
 }
 
 impl WallSettings {
@@ -209,6 +212,46 @@ impl WallSettings {
             ),
             ("wall.front_damage", part(self.front_damage)),
             ("wall.depth_damage", part(self.depth_damage)),
+            ("wall.hurt_below", (0.0..=1.0).contains(&self.hurt_below)),
+        ])
+    }
+}
+
+/// Costs and rest are parts of the whole stamina of a soldier.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaminaSettings {
+    /// What one hit uses.
+    pub hit_cost: f32,
+    /// What each second of walking in bog or the crossing uses.
+    pub wade_cost: f32,
+    /// What each second out of the fight gives back.
+    pub rest: f32,
+    /// With less than this left, a soldier is tired.
+    pub tired_below: f32,
+    /// A tired soldier is fit again with this much.
+    pub fit_above: f32,
+    /// A tired soldier takes this many times the damage.
+    pub exhausted_damage: f32,
+}
+
+impl StaminaSettings {
+    fn validate(&self) -> Result<(), SettingsError> {
+        let share = |value: f32| (0.0..=1.0).contains(&value);
+        all_valid(&[
+            ("stamina.hit_cost", share(self.hit_cost)),
+            ("stamina.wade_cost", share(self.wade_cost)),
+            ("stamina.rest", share(self.rest)),
+            ("stamina.tired_below", share(self.tired_below)),
+            // Equal marks would make a soldier tired and fit by turns.
+            (
+                "stamina.fit_above",
+                share(self.fit_above) && self.fit_above > self.tired_below,
+            ),
+            (
+                "stamina.exhausted_damage",
+                (1.0..=MAX_EXHAUSTED_DAMAGE).contains(&self.exhausted_damage),
+            ),
         ])
     }
 }
@@ -221,6 +264,7 @@ struct SettingsFile {
     giants: GiantSettings,
     terrain: TerrainSettings,
     wall: WallSettings,
+    stamina: StaminaSettings,
     map: MapSection,
 }
 
@@ -237,6 +281,7 @@ pub struct Settings {
     pub giants: GiantSettings,
     pub terrain: TerrainSettings,
     pub wall: WallSettings,
+    pub stamina: StaminaSettings,
     pub map: TileMap,
 }
 
@@ -250,12 +295,14 @@ impl Settings {
         file.giants.validate(file.warband.speed)?;
         file.terrain.validate()?;
         file.wall.validate(file.warband.speed)?;
+        file.stamina.validate()?;
         Ok(Self {
             camera: file.camera,
             warband: file.warband,
             giants: file.giants,
             terrain: file.terrain,
             wall: file.wall,
+            stamina: file.stamina,
             map: TileMap::parse(&file.map.rows)?,
         })
     }
@@ -374,6 +421,15 @@ spacing = 0.65
 speed = 1.5
 front_damage = 0.4
 depth_damage = 0.5
+hurt_below = 0.4
+
+[stamina]
+hit_cost = 0.05
+wade_cost = 0.05
+rest = 0.05
+tired_below = 0.3
+fit_above = 0.7
+exhausted_damage = 3.0
 
 [map]
 rows = """
@@ -500,6 +556,25 @@ rows = """
     #[case::knockback_not_a_number("knockback = 1.5", "knockback = nan", ErrorCode::BadValue)]
     #[case::a_back_hit_that_is_weak("back_damage = 2.0", "back_damage = 0.9", ErrorCode::BadValue)]
     #[case::a_back_hit_too_hard("back_damage = 2.0", "back_damage = 10.1", ErrorCode::BadValue)]
+    #[case::hurt_below_nothing("hurt_below = 0.4", "hurt_below = -0.1", ErrorCode::BadValue)]
+    #[case::hurt_above_full("hurt_below = 0.4", "hurt_below = 1.1", ErrorCode::BadValue)]
+    #[case::a_hit_that_gives_stamina("hit_cost = 0.05", "hit_cost = -0.1", ErrorCode::BadValue)]
+    #[case::wading_costs_too_much("wade_cost = 0.05", "wade_cost = 1.1", ErrorCode::BadValue)]
+    #[case::rest_not_a_number("rest = 0.05", "rest = nan", ErrorCode::BadValue)]
+    #[case::never_tired_mark("tired_below = 0.3", "tired_below = -0.1", ErrorCode::BadValue)]
+    #[case::fit_above_full("fit_above = 0.7", "fit_above = 1.1", ErrorCode::BadValue)]
+    #[case::fit_at_the_tired_mark("fit_above = 0.7", "fit_above = 0.3", ErrorCode::BadValue)]
+    #[case::exhaustion_that_protects(
+        "exhausted_damage = 3.0",
+        "exhausted_damage = 0.9",
+        ErrorCode::BadValue
+    )]
+    #[case::exhaustion_too_hard(
+        "exhausted_damage = 3.0",
+        "exhausted_damage = 10.1",
+        ErrorCode::BadValue
+    )]
+    #[case::no_stamina_key("rest = 0.05\n", "", ErrorCode::Syntax)]
     fn rejects_a_bad_file(#[case] old: &str, #[case] new: &str, #[case] code: ErrorCode) {
         let text = VALID.replacen(old, new, 1);
         assert_ne!(text, VALID, "the case must change the file");
@@ -508,6 +583,10 @@ rows = """
     }
 
     #[rstest]
+    #[case::no_one_goes_back_for_wounds("hurt_below = 0.4", "hurt_below = 0.0")]
+    #[case::hits_that_tire_no_one("hit_cost = 0.05", "hit_cost = 0.0")]
+    #[case::no_rest("rest = 0.05", "rest = 0.0")]
+    #[case::exhaustion_without_harm("exhausted_damage = 3.0", "exhausted_damage = 1.0")]
     #[case::equal_min_and_max_distance("min_distance = 10.0", "min_distance = 60.0")]
     #[case::steep_pitch("pitch_degrees = 50.0", "pitch_degrees = 89.9")]
     #[case::small_step("zoom_step = 3.0", "zoom_step = 0.1")]

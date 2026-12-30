@@ -106,7 +106,9 @@ mod tests {
     use super::*;
     use crate::{
         map::TileMap,
-        settings::{GiantSettings, TerrainSettings, WallSettings, WarbandSettings},
+        settings::{
+            GiantSettings, StaminaSettings, TerrainSettings, WallSettings, WarbandSettings,
+        },
     };
 
     const SETTINGS: CameraSettings = CameraSettings {
@@ -237,6 +239,15 @@ mod tests {
                     speed: 1.0,
                     front_damage: 0.5,
                     depth_damage: 0.5,
+                    hurt_below: 0.4,
+                },
+                stamina: StaminaSettings {
+                    hit_cost: 0.1,
+                    wade_cost: 0.1,
+                    rest: 0.1,
+                    tired_below: 0.3,
+                    fit_above: 0.7,
+                    exhausted_damage: 2.0,
                 },
                 map: TileMap::parse(&rows).unwrap(),
             })

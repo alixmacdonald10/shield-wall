@@ -127,14 +127,22 @@ fn push_share(first_walks: bool, second_walks: bool) -> f32 {
 
 /// Moves apart the soldiers that overlap. None of them is pushed into deep water.
 /// `walking` tells, for each soldier, if it has a route, and `in_wall` if it is in a wall.
-pub fn push_apart(positions: &mut [Vec2], walking: &[bool], in_wall: &[bool], map: &TileMap) {
+/// `passing` has the wall of a soldier who changes places. Two of one wall pass each other.
+pub fn push_apart(
+    positions: &mut [Vec2],
+    walking: &[bool],
+    in_wall: &[bool],
+    passing: &[Option<Entity>],
+    map: &TileMap,
+) {
     let twist = Vec2::from_angle(PUSH_TWIST);
     for _ in 0..PUSH_PASSES {
         for first in 0..positions.len() {
             for second in first + 1..positions.len() {
                 let gap = positions[second] - positions[first];
                 let overlap = 2.0 * BODY_RADIUS - gap.length();
-                if overlap <= 0.0 {
+                let pass = passing[first].is_some() && passing[first] == passing[second];
+                if overlap <= 0.0 || pass {
                     continue;
                 }
                 let away = gap.try_normalize().unwrap_or(Vec2::X);
@@ -294,7 +302,16 @@ fn march_step(
         .iter()
         .map(|(_, member, ..)| member.is_some())
         .collect();
-    push_apart(&mut positions, &walking, &in_wall, &settings.map);
+    // Soldiers are solid. The one exception is two of a wall who change places.
+    let passing: Vec<Option<Entity>> = soldiers
+        .iter()
+        .map(|(_, member, ..)| {
+            member
+                .filter(|member| member.changing > 0.0)
+                .map(|member| member.wall)
+        })
+        .collect();
+    push_apart(&mut positions, &walking, &in_wall, &passing, &settings.map);
     // Shields lock those who stand in the ranks, on the spot or on the march.
     let ranks = soldiers
         .iter()
@@ -463,7 +480,13 @@ mod tests {
     fn pushes_two_soldiers_apart(#[case] first: Vec2, #[case] second: Vec2) {
         let mut positions = [first, second];
 
-        push_apart(&mut positions, &[false; 2], &[false; 2], &open_ground());
+        push_apart(
+            &mut positions,
+            &[false; 2],
+            &[false; 2],
+            &[None; 2],
+            &open_ground(),
+        );
 
         assert!(positions[0].distance(positions[1]) > 2.0 * BODY_RADIUS - 0.01);
         assert!(positions[0] != first && positions[1] != second);
@@ -487,7 +510,13 @@ mod tests {
         let start = [Vec2::ZERO, Vec2::new(0.4, 0.0)];
         let mut positions = start;
 
-        push_apart(&mut positions, &walking, &in_wall, &open_ground());
+        push_apart(
+            &mut positions,
+            &walking,
+            &in_wall,
+            &[None; 2],
+            &open_ground(),
+        );
 
         let moved = [0, 1].map(|soldier| positions[soldier].distance(start[soldier]));
         let part = moved[0] / (moved[0] + moved[1]);
@@ -580,12 +609,43 @@ mod tests {
         assert!(at.distance(soldier) >= 0.75, "{at} {soldier}");
     }
 
+    #[rstest]
+    #[case::both_change_places_in_one_wall(Some(1), Some(1), false)]
+    #[case::each_in_another_wall(Some(1), Some(2), true)]
+    #[case::only_one_changes_places(Some(1), None, true)]
+    #[case::neither_does(None, None, true)]
+    fn soldiers_who_change_places_pass_each_other(
+        #[case] first: Option<u32>,
+        #[case] second: Option<u32>,
+        #[case] pushed: bool,
+    ) {
+        let start = [Vec2::ZERO, Vec2::new(0.2, 0.0)];
+        let mut positions = start;
+        let passing = [first, second].map(|wall| wall.and_then(Entity::from_raw_u32));
+
+        push_apart(
+            &mut positions,
+            &[true; 2],
+            &[true; 2],
+            &passing,
+            &open_ground(),
+        );
+
+        assert_eq!(positions != start, pushed);
+    }
+
     #[test]
     fn leaves_soldiers_that_do_not_touch() {
         let mut positions = [Vec2::ZERO, Vec2::new(2.0 * BODY_RADIUS, 0.0)];
         let before = positions;
 
-        push_apart(&mut positions, &[false; 2], &[false; 2], &open_ground());
+        push_apart(
+            &mut positions,
+            &[false; 2],
+            &[false; 2],
+            &[None; 2],
+            &open_ground(),
+        );
 
         assert_eq!(positions, before);
     }
@@ -598,7 +658,7 @@ mod tests {
             let river = map(&"..~..\n".repeat(5));
             let mut positions: Vec<Vec2> = crowd.into_iter().map(Vec2::from).collect();
 
-            push_apart(&mut positions, &[false; 12], &[false; 12], &river);
+            push_apart(&mut positions, &[false; 12], &[false; 12], &[None; 12], &river);
 
             for position in positions {
                 prop_assert!(river.standable(position), "{}", position);
@@ -617,7 +677,7 @@ mod tests {
                 step(soldier, &ground, &TERRAIN, 3.0, FRAME);
             }
             let mut positions = soldiers.each_ref().map(|soldier| soldier.position);
-            push_apart(&mut positions, &[true; 2], &[false; 2], &ground);
+            push_apart(&mut positions, &[true; 2], &[false; 2], &[None; 2], &ground);
             for (soldier, position) in soldiers.iter_mut().zip(positions) {
                 soldier.position = position;
             }
@@ -954,7 +1014,7 @@ mod tests {
         let edge = Vec2::new(-0.81, 0.1);
         let mut positions = [Vec2::new(-1.1, -0.1), edge];
 
-        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &[None; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].y > edge.y + 0.1, "{}", positions[1]);
@@ -1038,7 +1098,7 @@ mod tests {
         // The second soldier already hangs over the water, and every way the push goes is wet.
         let mut positions = [Vec2::new(-0.8, 0.1), Vec2::new(-0.6, 0.1)];
 
-        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &[None; 2], &river);
 
         assert!(river.walkable(positions[1]), "{}", positions[1]);
     }
@@ -1200,7 +1260,7 @@ mod tests {
         let edge = Vec2::new(0.1, 0.19);
         let mut positions = [Vec2::new(-0.1, -0.11), edge];
 
-        push_apart(&mut positions, &[false; 2], &[false; 2], &river);
+        push_apart(&mut positions, &[false; 2], &[false; 2], &[None; 2], &river);
 
         assert!(river.standable(positions[1]), "{}", positions[1]);
         assert!(positions[1].x > edge.x + 0.02, "{}", positions[1]);

@@ -9,12 +9,14 @@ mod knockback;
 mod map;
 mod map_view;
 mod movement;
+mod rotation;
 mod route;
 mod settings;
 mod shields;
 mod soldier;
 mod soldier_view;
 mod spots;
+mod stamina;
 mod wall;
 mod wall_view;
 
@@ -95,6 +97,7 @@ fn main() -> AppExit {
                     battle_view::show_stabs,
                     battle_view::show_splashes,
                     battle_view::show_health,
+                    battle_view::show_stamina,
                     battle_view::ring_targets,
                     battle_view::show_outcome,
                     wall_view::show_walls,

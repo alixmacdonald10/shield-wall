@@ -1,5 +1,5 @@
 //! Draws the giants, the fan of a swing, the thrusts of the soldiers, the splash of a drowned
-//! soldier, the health bars, the ring round a target and the end of the battle.
+//! soldier, the health and stamina bars, the ring round a target and the end of the battle.
 
 use std::{f32::consts::FRAC_PI_2, iter};
 
@@ -12,6 +12,7 @@ use crate::{
     knockback::Splash,
     settings::Settings,
     soldier::{SOLDIER_HEIGHT, Selected, Soldier},
+    stamina::Stamina,
     wall::InWall,
 };
 
@@ -21,6 +22,8 @@ const GROUND_LIFT: f32 = 0.05;
 const SOLDIER_BAR: f32 = 0.6;
 const GIANT_BAR: f32 = 1.4;
 const BAR_GAP: f32 = 0.25;
+/// How far the stamina bar of a soldier sits under the health bar.
+const STAMINA_DROP: f32 = 0.12;
 const TARGET_RADIUS: f32 = GIANT_RADIUS + 0.35;
 /// The seconds that the thrust of a hit stays on the screen.
 const STAB_SECONDS: f32 = 0.2;
@@ -218,16 +221,58 @@ pub fn show_health(
             continue;
         }
         let top = settings.map.ground_height(position) + height + BAR_GAP;
-        let start = Vec3::new(position.x, top, position.y) - across * (length / 2.0);
-        let left = (health.left / health.full).clamp(0.0, 1.0);
-        let turning_point = start + across * (length * left);
-        gizmos.line(start, turning_point, Color::srgb(0.2, 0.95, 0.2));
-        gizmos.line(
-            turning_point,
-            start + across * length,
-            Color::srgb(0.25, 0.0, 0.0),
+        draw_bar(
+            &mut gizmos,
+            Vec3::new(position.x, top, position.y),
+            across * length,
+            health.left / health.full,
+            [Color::srgb(0.2, 0.95, 0.2), Color::srgb(0.25, 0.0, 0.0)],
         );
     }
+}
+
+/// Shows a bar under the health bar of each soldier whose stamina is not full, orange for one who is
+/// tired.
+pub fn show_stamina(
+    settings: Res<Settings>,
+    soldiers: Query<(&Soldier, &Stamina)>,
+    camera: Single<&GlobalTransform, With<Camera3d>>,
+    mut gizmos: Gizmos<BattleLines>,
+) {
+    let across = camera.right();
+    for (soldier, stamina) in &soldiers {
+        if stamina.spent <= 0.0 {
+            continue;
+        }
+        let position = soldier.position;
+        let top = settings.map.ground_height(position) + SOLDIER_HEIGHT + BAR_GAP - STAMINA_DROP;
+        let color = if stamina.tired {
+            Color::srgb(1.0, 0.55, 0.0)
+        } else {
+            Color::srgb(0.35, 0.75, 1.0)
+        };
+        draw_bar(
+            &mut gizmos,
+            Vec3::new(position.x, top, position.y),
+            across * SOLDIER_BAR,
+            1.0 - stamina.spent,
+            [color, Color::srgb(0.05, 0.08, 0.2)],
+        );
+    }
+}
+
+/// A bar with its middle at `middle`, as long and as turned as `along`, filled to `part`.
+fn draw_bar(
+    gizmos: &mut Gizmos<BattleLines>,
+    middle: Vec3,
+    along: Vec3,
+    part: f32,
+    [filled, empty]: [Color; 2],
+) {
+    let start = middle - along / 2.0;
+    let turning_point = start + along * part.clamp(0.0, 1.0);
+    gizmos.line(start, turning_point, filled);
+    gizmos.line(turning_point, start + along, empty);
 }
 
 /// Rings each giant that a selected soldier attacks, alone or in a wall.

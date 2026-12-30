@@ -15,7 +15,7 @@ use crate::{
 pub const MIN_WALL: usize = 2;
 /// A soldier this close to their place stays there. Further away, they walk back.
 /// A tighter value jams more, because standing soldiers must give way to one who passes.
-const HOLD_SLACK: f32 = 0.2;
+pub(crate) const HOLD_SLACK: f32 = 0.2;
 /// Soldiers this close are in each other's way.
 const TOUCH: f32 = 2.0 * BODY_RADIUS + 0.1;
 /// The least that a trade of places must save, in squared tiles.
@@ -252,6 +252,8 @@ pub struct InWall {
     pub place: usize,
     /// True once the soldier has reached the wall. From then on, they walk at the wall speed.
     pub formed: bool,
+    /// The seconds that are left of a change of places with a comrade, 0 without one.
+    pub changing: f32,
     /// Where the soldier last got somewhere, and the seconds since then.
     still_at: Vec2,
     still_for: f32,
@@ -264,9 +266,17 @@ impl InWall {
             wall,
             place,
             formed,
+            changing: 0.0,
             still_at: Vec2::ZERO,
             still_for: 0.0,
         }
+    }
+
+    /// Gives the soldier the place of a comrade, with `seconds` to get there.
+    pub(crate) fn change_to(&mut self, place: usize, seconds: f32) {
+        self.place = place;
+        self.changing = seconds;
+        self.still_for = 0.0;
     }
 }
 
@@ -540,7 +550,9 @@ pub fn close_ranks(
 pub fn trade_places(walls: Query<&Wall>, mut members: Query<(&mut InWall, &mut Soldier)>) {
     let mut pairs = members.iter_combinations_mut::<2>();
     while let Some([(mut first, mut one), (mut second, mut other)]) = pairs.fetch_next() {
-        if first.wall != second.wall || one.position.distance(other.position) > TOUCH {
+        // A trade would undo a change of places that is half done.
+        let changing = first.changing > 0.0 || second.changing > 0.0;
+        if changing || first.wall != second.wall || one.position.distance(other.position) > TOUCH {
             continue;
         }
         let Ok(wall) = walls.get(first.wall) else {

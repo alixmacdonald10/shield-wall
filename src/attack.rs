@@ -123,13 +123,16 @@ pub fn follow(
         let group: Vec<(Entity, &Wall, bool)> = group
             .map(|(id, wall, _)| {
                 let fights = members.iter().any(|(_, soldier, member)| {
-                    member.wall == id
-                        && fights(
-                            soldier.position,
-                            wall.places[member.place].position,
-                            wall.front.facing(),
-                            giant.position,
-                        )
+                    if member.wall != id {
+                        return false;
+                    }
+                    // One who changes places counts as on their place.
+                    let place = if member.changing > 0.0 {
+                        soldier.position
+                    } else {
+                        wall.places[member.place].position
+                    };
+                    fights(soldier.position, place, wall.front.facing(), giant.position)
                 });
                 (id, wall, fights)
             })
@@ -1004,6 +1007,31 @@ mod tests {
         assert!(facing.abs_diff_eq(other, 1e-3), "{facing} {other}");
         let along = facing.perp();
         assert!((right_middle - left_middle).dot(along) * Vec2::X.dot(along) >= -1e-3);
+    }
+
+    // The one soldier in reach steps off their place, as they do when they change places.
+    #[rstest]
+    #[case::who_changes_places(1.0, true)]
+    #[case::who_was_pushed_there(0.0, false)]
+    fn a_following_wall_waits_for_a_fighter(#[case] changing: f32, #[case] waits: bool) {
+        let mut app = app();
+        let ids: [Entity; 5] = soldiers(&mut app, 5.0);
+        let wall = draw(&mut app, &ids, 3.0);
+        let end = ids
+            .into_iter()
+            .max_by(|&a, &b| position(&app, a).x.total_cmp(&position(&app, b).x))
+            .unwrap();
+        let beside = position(&app, end) + Vec2::new(0.6, -0.7);
+        let target = giant(&mut app, beside);
+        attack(&mut app, &ids, target);
+        run(&mut app, 1);
+        let stood = front(&app, wall);
+        app.world_mut().get_mut::<InWall>(end).unwrap().changing = changing;
+        app.world_mut().get_mut::<Soldier>(end).unwrap().position.x += 0.65;
+
+        app.update();
+
+        assert_eq!(front(&app, wall) == stood, waits);
     }
 
     #[test]

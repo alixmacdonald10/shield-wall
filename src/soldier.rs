@@ -8,6 +8,7 @@ use crate::{
     route::plan,
     settings::{Settings, TerrainSettings},
     spots::{assign, spots},
+    stamina::Stamina,
 };
 
 pub const SOLDIER_HEIGHT: f32 = 0.9;
@@ -18,6 +19,7 @@ const START_FROM_EDGE: f32 = 4.0;
 
 /// A soldier on the ground plane, as (world X, world Z).
 #[derive(Component, Debug)]
+#[require(Stamina)]
 pub struct Soldier {
     pub position: Vec2,
     /// The points that are still to walk to, the next one first.
